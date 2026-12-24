@@ -75,7 +75,7 @@ const progressBar=j=>el('div',{className:'bar'},Object.assign(el('i'),{style:`wi
 // Preview. The types are fixed here, so a file from the disc never runs as a page: HTML is shown as text, SVG as an image.
 const MIME=new Map(Object.entries({png:'image/png',apng:'image/apng',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',bmp:'image/bmp',ico:'image/x-icon',svg:'image/svg+xml',
  mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',oga:'audio/ogg',opus:'audio/ogg',flac:'audio/flac',wav:'audio/wav',mp4:'video/mp4',m4v:'video/mp4',webm:'video/webm',ogv:'video/ogg',mov:'video/quicktime',mkv:'video/x-matroska',pdf:'application/pdf'}));
-// No point reading these off the disc to look at them. Anything else is tried as text.
+// Clicking one of these saves it, as there is nothing to show. Anything else is tried as text.
 const OPAQUE=/\.(zip|gz|tgz|bz2|xz|zst|7z|rar|tar|jar|iso|img|bin|exe|dll|so|o|a|deb|rpm|apk|dmg|docx?|xlsx?|pptx?|od[tsp]|epub|sqlite|db|psd|heic|tiff?|ttf|otf|woff2?|pyc|class|wasm)$/i;
 const TEXT_MAX=5e5;let pv=null;
 const pvShow=(...kids)=>$('pvBody').replaceChildren(...kids),pvNote=t=>pvShow(el('div',{className:'empty',textContent:t}));
@@ -117,7 +117,7 @@ function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.
   if(full){r.draggable=true;r.ondragstart=e=>{dragName=full;e.dataTransfer.setData('text/plain',full)};r.ondragend=()=>dragName=null}if(dir)target(r,()=>full);rows.append(r)};
  for(const [d,s] of [...dirs].sort()){const full=pre+d;row('📁',act(d,()=>go(full),'name'),s?human(s):'empty',mvrm(full),full,true)}
  for(const f of fs.sort((a,b)=>b.data-a.data||(a.data?a.name.localeCompare(b.name):a.index-b.index))){
-  if(f.data)row('📄',act(base(f.name),()=>post('get',{name:f.name}),'name'),human(f.size),[...(OPAQUE.test(f.name)?[]:[act('Preview',()=>preview(f.name))]),act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
+  if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
   else row('🎵',el('span',{className:'name dim',textContent:f.title||'(untitled track)'}),'music',[act('Delete',async()=>{if(await ask(`Delete the music track “${f.title}”? This can’t be undone.`,'Delete'))post('rmTrack',{index:f.index,title:f.title})},'danger')])}
  if(!rows.children.length)rows.append(el('div',{className:'empty',textContent:'Nothing here yet. Drop files here to write them to the disc.'}))}
 function renderJobs(){const js=S.jobs.filter(j=>j.label!=='Reading the disc'||j.state==='failed');$('jobs').hidden=!js.length;$('joblist').replaceChildren(...js.slice().reverse().map(j=>{
