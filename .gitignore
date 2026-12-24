@@ -1,0 +1,6 @@
+node_modules/
+__pycache__/
+# Written by the scripts in experiments/
+/backup/
+/test/sent.bin
+/test/received.bin

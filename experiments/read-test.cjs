@@ -1,0 +1,27 @@
+const fs = require('fs'), crypto = require('crypto');
+const { open, netmd } = require('./common.cjs');
+const { ExploitStateManager, AtracRecovery, getBestSuited } = require('netmd-exploits');
+(async () => {
+    const dev = await open();
+    const tracks = netmd.getTracks(await netmd.listContent(dev));
+    const t = tracks.find(x => /DATA TEST 1$/.test(x.title || ''));
+    if (!t) throw new Error('test track not found');
+    const sm = await ExploitStateManager.create(dev, await dev.factory());
+    const cls = getBestSuited(AtracRecovery, sm.device);
+    const ex = await sm.require(cls);
+    const t0 = Date.now();
+    const { data } = await ex.downloadTrack(t.index, undefined, { writeHeader: false });
+    console.log(`read ${data.length} bytes in ${(Date.now() - t0) / 1000}s`);
+    fs.writeFileSync('test/received.bin', data);
+    await sm.unload(cls);
+    const sent = fs.readFileSync('test/sent.bin'), got = Buffer.from(data);
+    const at = got.indexOf(sent.subarray(0, 32));
+    console.log('sent data starts at offset', at);
+    let bad = 0; const o = Math.max(at, 0);
+    for (let i = 0; i < sent.length; i++) if (sent[i] !== got[o + i]) bad++;
+    const h = b => crypto.createHash('sha256').update(b).digest('hex');
+    console.log(`mismatched bytes: ${bad}/${sent.length}`);
+    console.log('sha256 sent', h(sent)); console.log('sha256 got ', h(got.subarray(o, o + sent.length)));
+    console.log('trailing bytes:', got.length - o - sent.length);
+    process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });

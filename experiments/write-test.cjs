@@ -1,0 +1,20 @@
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { Worker } = require('worker_threads');
+const { open, netmd } = require('./common.cjs');
+const { makeGetAsyncPacketIteratorOnWorkerThread } = require('netmd-js/dist/node-encrypt-worker');
+(async () => {
+    const size = Math.ceil((1 << 20) / 192) * 192;
+    const data = new Uint8Array(size); 
+    for (let o = 0; o < size; o += 65536) crypto.getRandomValues(data.subarray(o, Math.min(size, o + 65536)));
+    fs.writeFileSync('test/sent.bin', data);
+    const dev = await open();
+    const before = await netmd.listContent(dev);
+    const w = new Worker(path.join(path.dirname(require.resolve('netmd-js')), 'node-encrypt-worker.js'));
+    const trk = new netmd.MDTrack('DATA TEST 1', netmd.Wireformat.lp2, data.buffer, 0x400, '', makeGetAsyncPacketIteratorOnWorkerThread(w));
+    const t0 = Date.now(); let last = 0;
+    const [n] = await netmd.download(dev, trk, p => { if (Date.now() - last > 3000) { last = Date.now(); console.log(`${p.writtenBytes}/${p.totalBytes}`); } });
+    console.log(`uploaded ${size} bytes as track index ${n} in ${(Date.now() - t0) / 1000}s`);
+    const after = await netmd.listContent(dev);
+    console.log(`tracks: ${before.trackCount} -> ${after.trackCount}`, netmd.getTracks(after).map(t => [t.index, t.title, t.encoding, t.duration]));
+    process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });

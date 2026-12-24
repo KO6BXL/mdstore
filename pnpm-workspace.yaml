@@ -1,0 +1,6 @@
+nodeLinker: hoisted
+overrides:
+  "@originjs/crypto-js-wasm": "1.1.1"
+allowBuilds:
+  dtrace-provider: false # optional logging extra, not needed
+  usb: true
