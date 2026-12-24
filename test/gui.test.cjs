@@ -23,6 +23,14 @@ test('GUI server: upload, move, download, delete, and refuses strangers', { time
     const s = await until(s => idle(s) && s.jobs.some(j => j.download));
     const r = await fetch(`${url.origin}/download?id=${s.jobs.find(j => j.download).download}&t=${tok}`);
     assert(Buffer.from(await r.arrayBuffer()).equals(data));
+    const look = async () => (await (await post('preview', { name: "papers/-it's e.bin" })).json()).job;
+    const j = await look(), done = (await until(s => s.jobs.some(x => x.id === j.id && x.state === 'done'))).jobs.find(x => x.id === j.id);
+    assert(done.preview && !done.download); // a preview must not start a download
+    const pr = await fetch(`${url.origin}/download?id=${done.preview}&t=${tok}`);
+    assert(Buffer.from(await pr.arrayBuffer()).equals(data));
+    assert.equal((await look()).id, j.id); // read once
+    await post('refresh', {}); assert.notEqual((await look()).id, j.id); // the disc may have changed
+    await until(idle);
     await post('rm', { name: 'papers' }); await until(s => idle(s) && s.list.files.length === 0);
     await post('rm', { name: 'nope' }); const e = await until(s => s.jobs.some(j => j.state === 'failed'));
     assert.match(e.jobs.find(j => j.state === 'failed').message, /Not on this disc/);
