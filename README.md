@@ -46,6 +46,9 @@ To try it without a player, set `MDSTORE_FAKE` to a folder that will act as the 
 
     MDSTORE_FAKE=/tmp/disc mdstore gui
 
+In the file browser, **Preview** shows text, images, audio, video and PDFs without saving them. The whole file is read from
+the disc first, then kept until the disc changes or you choose Refresh.
+
 ## Mounting
     mdstore mount [folder]      # default ~/MiniDisc
     mdstore status

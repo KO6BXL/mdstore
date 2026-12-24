@@ -30,6 +30,11 @@ dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);bor
 input[type=checkbox]{accent-color:var(--accent)}
 dialog p{margin:0 0 14px;overflow-wrap:anywhere}dialog input{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;margin-bottom:14px}
 dialog div{display:flex;gap:8px;justify-content:flex-end}
+#pv{width:min(900px,calc(100vw - 32px));max-height:calc(100vh - 32px)}#pv[open]{display:flex;flex-direction:column;gap:14px}
+#pvHead{align-items:center}#pvName{flex:1;min-width:0;margin:0;overflow-wrap:anywhere}
+#pvBody{display:block;flex:1;min-height:0;overflow:auto}#pvBody>*{max-width:100%}#pvBody .empty,#pvBody .bar{display:block}
+#pvBody img,#pvBody video{display:block;margin:auto;max-height:calc(100vh - 160px)}#pvBody audio{display:block;width:100%}#pvBody iframe{display:block;width:100%;height:calc(100vh - 160px);border:0}
+#pvBody pre{margin:0;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 @media(max-width:600px){.row{flex-wrap:wrap}.row .name{flex-basis:60%}}
 </style></head><body><main>
 <header><div><h1>MiniDisc files</h1><div class="dim" id="device">Connecting…</div></div>
@@ -41,13 +46,14 @@ dialog div{display:flex;gap:8px;justify-content:flex-end}
 <section id="jobs" hidden><h2>Activity <button id="clear" class="small">Clear finished</button></h2><div class="card" id="joblist" aria-live="polite"></div></section>
 <input type="file" id="pick" multiple hidden><input type="file" id="pickDir" webkitdirectory hidden>
 <dialog id="dlg"><form method="dialog"><p id="dlgText"></p><input id="dlgInput"><div><button value="no" formnovalidate>Cancel</button><button value="yes" class="primary" id="dlgOk"></button></div></form></dialog>
+<dialog id="pv" aria-labelledby="pvName"><div id="pvHead"><h2 id="pvName"></h2><button id="pvSave">Save</button><button id="pvClose">Close</button></div><div id="pvBody" tabindex="0"></div></dialog>
 </main><script>
 const T=new URLSearchParams(location.search).get('t'),$=id=>document.getElementById(id);
 let S={list:null,jobs:[]},cwd='',made=new Set(),fetched=new Set(),first=true,dragName=null;
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
 const human=n=>{const u=['B','KB','MB'];let i=0;while(n>=1000&&i<2){n/=1000;i++}return(i?n.toFixed(1):n)+' '+u[i]};
 const time=s=>s<90?s+' s left':Math.round(s/60)+' min left';
-async function post(p,body={}){const r=await fetch(p,{method:'POST',headers:{'X-Token':T},body:JSON.stringify(body)});if(!r.ok)ask((await r.json()).error||'Something went wrong','OK')}
+async function post(p,body={}){const r=await fetch(p,{method:'POST',headers:{'X-Token':T},body:JSON.stringify(body)}),o=await r.json();if(r.ok)return o;ask(o.error||'Something went wrong','OK')}
 function ask(text,ok,value){const d=$('dlg'),i=$('dlgInput');$('dlgText').textContent=text;$('dlgOk').textContent=ok;i.hidden=value===undefined;i.value=value??'';d.returnValue='no';if(!d.open)d.showModal();if(!i.hidden)i.select();
  return new Promise(r=>d.onclose=()=>r(d.returnValue==='yes'?(value===undefined?true:i.value.trim()):null))}
 const join=(a,b)=>a?a+'/'+b:b, base=p=>p.split('/').pop();
@@ -63,6 +69,37 @@ async function upload(items,to){if(!items.length)return;
  if(clash.length){if(!await ask(`${clash.length===1?clash[0].rel+' is':clash.length+' files are'} already on the disc. Replace?`,'Replace'))return;force=1}
  for(const {file,rel} of items){const q=new URLSearchParams({name:join(to,rel),mtime:file.lastModified,verify:$('verify').checked?1:0,force});
   try{const r=await fetch('upload?'+q,{method:'POST',headers:{'X-Token':T},body:file});if(!r.ok)await ask(rel+': '+((await r.json()).error||'could not be added'),'OK')}catch{await ask(rel+' could not be added.','OK')}}}
+const fileUrl=id=>`download?id=${id}&t=${encodeURIComponent(T)}`,saveFile=id=>el('a',{href:fileUrl(id),download:''}).click();
+const status=j=>j.state==='running'?(j.total?`${j.phase} ${Math.floor(100*j.done/j.total)}%${j.eta?' · '+time(j.eta):''}`:'Working…'):j.state==='failed'?j.message||'Stopped':j.state==='done'?(j.note||'Done'):'Waiting';
+const progressBar=j=>el('div',{className:'bar'},Object.assign(el('i'),{style:`width:${100*j.done/j.total}%`}));
+// Preview. The types are fixed here, so a file from the disc never runs as a page: HTML is shown as text, SVG as an image.
+const MIME=new Map(Object.entries({png:'image/png',apng:'image/apng',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',bmp:'image/bmp',ico:'image/x-icon',svg:'image/svg+xml',
+ mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',oga:'audio/ogg',opus:'audio/ogg',flac:'audio/flac',wav:'audio/wav',mp4:'video/mp4',m4v:'video/mp4',webm:'video/webm',ogv:'video/ogg',mov:'video/quicktime',mkv:'video/x-matroska',pdf:'application/pdf'}));
+// No point reading these off the disc to look at them. Anything else is tried as text.
+const OPAQUE=/\.(zip|gz|tgz|bz2|xz|zst|7z|rar|tar|jar|iso|img|bin|exe|dll|so|o|a|deb|rpm|apk|dmg|docx?|xlsx?|pptx?|od[tsp]|epub|sqlite|db|psd|heic|tiff?|ttf|otf|woff2?|pyc|class|wasm)$/i;
+const TEXT_MAX=5e5;let pv=null;
+const pvShow=(...kids)=>$('pvBody').replaceChildren(...kids),pvNote=t=>pvShow(el('div',{className:'empty',textContent:t}));
+async function preview(name){const p=pv={name};$('pvName').textContent=base(name);$('pvSave').disabled=true;pvNote('Waiting');$('pv').showModal();
+ try{const r=await post('preview',{name});if(pv!==p)return;if(!r)return $('pv').close();p.job=r.job;follow()}catch{if(pv===p)pvNote('The app has closed.')}}
+function follow(){const p=pv;if(!p?.job||p.ended)return;const j=S.jobs.find(j=>j.id===p.job.id);
+ if(j){p.job=j;p.seen=true}else if(p.seen){p.ended=true;return pvNote('Cancelled')}
+ const {state,total}=p.job;if(state==='done'){p.ended=true;return load(p)}
+ pvNote(status(p.job));if(state==='failed')p.ended=true;else if(total)$('pvBody').append(progressBar(p.job))}
+async function load(p){const unable=()=>{if(pv===p)pvNote('This file can’t be shown here. Save it to open it in another program.')};
+ try{const r=await fetch(fileUrl(p.job.preview));if(!r.ok)throw new Error();const blob=await r.blob();if(pv!==p)return;$('pvSave').disabled=false;
+  const type=MIME.get(p.name.split('.').pop().toLowerCase()),kind=type?.split('/')[0];
+  if(type){if(kind==='application'&&!navigator.pdfViewerEnabled)return unable();
+   const src=p.url=URL.createObjectURL(blob.slice(0,blob.size,type));
+   return pvShow(kind==='image'?el('img',{src,alt:base(p.name),onerror:unable}):kind==='application'?el('iframe',{src,title:base(p.name)}):el(kind,{src,controls:true,onerror:unable}))}
+  const b=new Uint8Array(await blob.slice(0,TEXT_MAX).arrayBuffer());if(pv!==p)return;
+  if(!b.length)return pvNote('This file is empty.');
+  const wide=b[0]===255&&b[1]===254?'utf-16le':b[0]===254&&b[1]===255?'utf-16be':null;if(!wide&&b.includes(0))return unable();
+  let text;try{text=new TextDecoder(wide||'utf-8',{fatal:true}).decode(b,{stream:true})}catch{text=new TextDecoder(wide||'windows-1252').decode(b)}
+  pvShow(el('pre',{textContent:text}));if(blob.size>TEXT_MAX)$('pvBody').prepend(el('p',{className:'dim small',textContent:`Showing the first ${human(TEXT_MAX)} of ${human(blob.size)}. Save the file to see the rest.`}))
+ }catch{if(pv===p)pvNote('The file could not be loaded.')}}
+$('pvClose').onclick=()=>$('pv').close();$('pvSave').onclick=()=>saveFile(pv.job.preview);
+// A read that has started is left to finish, so opening the preview again is quick.
+$('pv').onclose=()=>{const p=pv;pv=null;pvShow();if(p?.url)URL.revokeObjectURL(p.url);if(p?.job?.state==='waiting')post('cancel',{id:p.job.id})};
 function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc');
  $('device').textContent=L?L.device+(L.title?' · '+L.title:'')+(L.writable?'':' · write-protected'):busyList?'Reading the disc…':'No disc loaded';
  $('used').style.width=L?Math.min(100,100*(1-L.free/L.total))+'%':0;$('free').textContent=L?`About ${human(L.free)} free of ${human(L.total)}`:'\u00a0';
@@ -80,18 +117,17 @@ function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.
   if(full){r.draggable=true;r.ondragstart=e=>{dragName=full;e.dataTransfer.setData('text/plain',full)};r.ondragend=()=>dragName=null}if(dir)target(r,()=>full);rows.append(r)};
  for(const [d,s] of [...dirs].sort()){const full=pre+d;row('📁',act(d,()=>go(full),'name'),s?human(s):'empty',mvrm(full),full,true)}
  for(const f of fs.sort((a,b)=>b.data-a.data||(a.data?a.name.localeCompare(b.name):a.index-b.index))){
-  if(f.data)row('📄',act(base(f.name),()=>post('get',{name:f.name}),'name'),human(f.size),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
+  if(f.data)row('📄',act(base(f.name),()=>post('get',{name:f.name}),'name'),human(f.size),[...(OPAQUE.test(f.name)?[]:[act('Preview',()=>preview(f.name))]),act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
   else row('🎵',el('span',{className:'name dim',textContent:f.title||'(untitled track)'}),'music',[act('Delete',async()=>{if(await ask(`Delete the music track “${f.title}”? This can’t be undone.`,'Delete'))post('rmTrack',{index:f.index,title:f.title})},'danger')])}
  if(!rows.children.length)rows.append(el('div',{className:'empty',textContent:'Nothing here yet. Drop files here to write them to the disc.'}))}
 function renderJobs(){const js=S.jobs.filter(j=>j.label!=='Reading the disc'||j.state==='failed');$('jobs').hidden=!js.length;$('joblist').replaceChildren(...js.slice().reverse().map(j=>{
-  const st=j.state==='running'?(j.total?`${j.phase} ${Math.floor(100*j.done/j.total)}%${j.eta?' · '+time(j.eta):''}`:'Working…'):j.state==='failed'?j.message||'Stopped':j.state==='done'?(j.note||'Done'):'Waiting';
-  const r=el('div',{className:'row'},el('span',{className:'t',textContent:j.label}),el('span',{className:'small '+j.state,textContent:st}));
+  const r=el('div',{className:'row'},el('span',{className:'t',textContent:j.label}),el('span',{className:'small '+j.state,textContent:status(j)}));
   if(j.state==='waiting')r.append(el('button',{className:'small',textContent:'Cancel',onclick:()=>post('cancel',{id:j.id})}));
-  if(j.state==='running'&&j.total)r.append(el('div',{className:'bar'},Object.assign(el('i'),{style:`width:${100*j.done/j.total}%`})));return r}));
- for(const j of S.jobs)if(j.download&&!fetched.has(j.download)){fetched.add(j.download);if(!first)el('a',{href:`download?id=${j.download}&t=${encodeURIComponent(T)}`,download:''}).click()}first=false}
+  if(j.state==='running'&&j.total)r.append(progressBar(j));return r}));
+ for(const j of S.jobs)if(j.download&&!fetched.has(j.download)){fetched.add(j.download);if(!first)saveFile(j.download)}first=false}
 let lastList='';
 const es=new EventSource('events?t='+encodeURIComponent(T));
-es.onmessage=e=>{S=JSON.parse(e.data);renderJobs();const k=JSON.stringify([S.list,S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc')]);if(k!==lastList&&dragName===null){lastList=k;render()}};
+es.onmessage=e=>{S=JSON.parse(e.data);renderJobs();follow();const k=JSON.stringify([S.list,S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc')]);if(k!==lastList&&dragName===null){lastList=k;render()}};
 es.onerror=()=>{$('device').textContent='The app has closed. Run “mdstore gui” to start it again.'};
 target($('files'),()=>cwd);document.ondragover=e=>e.preventDefault();document.ondrop=e=>e.preventDefault();
 $('refresh').onclick=()=>post('refresh');$('clear').onclick=()=>post('clear');$('add').onclick=()=>$('pick').click();$('addDir').onclick=()=>$('pickDir').click();
