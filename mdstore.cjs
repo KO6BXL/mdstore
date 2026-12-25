@@ -103,11 +103,16 @@ async function readFile(dev, f, phase = 'Reading') {
     return r;
 }
 
+// Lets the GUI and the mount follow what is on the disc.
+function report(d) {
+    const r = { free: usable(Math.max(0, d.freeBlocks - RESERVE)), total: usable(d.totalBlocks), files: files(d) };
+    emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, ...r });
+    return r;
+}
+
 const commands = {
     async ls(dev) {
-        const d = await dev.list(), fl = files(d);
-        const free = usable(Math.max(0, d.freeBlocks - RESERVE)), total = usable(d.totalBlocks);
-        emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, free, total, files: fl });
+        const { free, total, files: fl } = report(await dev.list());
         for (const f of fl) say(f.data ? `${human(f.size).padStart(10)}  ${f.name}` : `${'music'.padStart(10)}  #${f.index + 1} ${f.title || '(untitled)'}`);
         say(`${fl.length ? '' : 'Empty disc. '}About ${human(free)} free of ${human(total)}`);
     },
@@ -121,6 +126,7 @@ const commands = {
         const dup = names.find((n, i) => names.indexOf(n) !== i);
         if (dup) throw new Error(`Two files would have the same name on the disc: ${dup}`);
         let disc = await dev.list();
+        report(disc);
         if (!disc.writable) throw new Error('This disc is write-protected or not recordable');
         const taken = n => files(disc).filter(f => f.data && f.name === n);
         if (!opt.force) for (const n of names) if (taken(n).length) throw new Error(`Already on the disc: ${n} (use --force to replace it)`);
@@ -143,6 +149,7 @@ const commands = {
             if (taken(names[i]).length > 1) disc = await dev.list();
             say(`${opt.verify ? 'Wrote and checked' : 'Wrote'} ${f.name} (${human(size)})`);
             emit({ event: 'wrote', name: f.name });
+            report(disc);
         }
     },
     async get(dev) {
@@ -204,6 +211,12 @@ const commands = {
 };
 const RESERVE = 64; // spare sectors: the recorder allocates in clusters of 32
 
+// Marks errors that come from the player, so the GUI knows that trying again may help.
+async function onPlayer(f) {
+    try { return await f(); } catch (e) { throw Object.assign(new Error(e?.message || String(e), { cause: e }), { code: 'player' }); }
+}
+const guarded = dev => new Proxy(dev, { get: (d, k) => (typeof d[k] === 'function' ? (...a) => onPlayer(() => d[k](...a)) : d[k]) });
+
 // While mounted, the filesystem owns the disc.
 const lockFile = () => path.join(process.env.MDSTORE_FAKE || process.env.XDG_RUNTIME_DIR || require('os').tmpdir(), 'mdstore-mount.json');
 function mounted() {
@@ -224,7 +237,7 @@ function filesystem() {
     if (!Object.hasOwn(commands, cmd)) throw new Error(`Unknown command: ${cmd}\n\n${HELP}`);
     const m = !process.env.MDSTORE_MOUNT && mounted();
     if (m) throw new Error(`The disc is mounted at ${m.mountpoint}. Use the files there, or run: mdstore umount`);
-    const dev = await require('./lib/device.cjs').open();
+    const dev = guarded(await onPlayer(() => require('./lib/device.cjs').open()));
     if (opt['expect-disc'] && signature(await dev.list()) !== opt['expect-disc']) throw Object.assign(new Error('A different disc is in the player'), { code: 'disc-changed' });
     await commands[cmd](dev);
     if (opt.relist) await commands.ls(dev);

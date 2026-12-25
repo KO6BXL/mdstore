@@ -53,6 +53,12 @@ photos and zips, are stored as they are. `put` and the mounted folder never comp
 In the file browser, click a file name to preview text, images, audio, video and PDFs without saving them. The whole file is
 read from the disc first, then kept until the disc changes or you choose Refresh. Archives and Office files are saved instead.
 
+When you add files that are already on the disc, choose **Skip** to add only the missing ones, or **Replace**.
+
+If the player goes away while files are being written, the rest wait, and writing carries on once the player is back with the same
+disc. If the disc looks different, it asks first. Keep the page open: what is waiting is lost when it closes. An interrupted write can
+leave an untitled track, which you can delete from the list. mdstore leaves it alone, as it can't tell it from your own recordings.
+
 ## Mounting
     mdstore mount [folder]      # default ~/MiniDisc
     mdstore status
