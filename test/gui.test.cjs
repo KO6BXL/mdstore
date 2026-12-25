@@ -90,7 +90,7 @@ test('GUI server: writing resumes when the player comes back', { timeout: 60000 
     // A failed upload can be tried again without sending it again.
     await post('retry', { id: failed[0].id, replace: true });
     s = await until(s => idle(s) && !s.jobs.some(j => j.retry)); assert.equal(s.list.files.find(f => f.name === 'a').size, 7);
-    assert.deepEqual(await (await post('clashes', { names: ['á', 'nope', 'c'] })).json(), { names: ['á', 'c'] }); // as the disc spells them
+    assert.deepEqual(await (await post('clashes', { names: ['á', 'nope', 'c'] })).json(), { names: ['á', 'c'], folders: [] }); // as the disc spells them
 
     // Cancelling what is waiting ends the pause.
     await upload('g', 'five'); await until(writing('g')); unplug(); await until(s => s.hold?.message); await post('cancelChanges', {});
@@ -104,4 +104,33 @@ test('GUI server: a disc without room for names refuses files at once, without p
     await post('refresh', {}); const s0 = await until(s => idle(s) && s.list.files.length === 21); assert(s0.list.names < 0.05);
     await upload('x'.repeat(40), 'two'); const s = await until(s => s.jobs.some(j => j.state === 'failed'));
     assert.match(s.jobs.find(j => j.state === 'failed').message, /no room for more file names/); assert.equal(s.hold, null); assert.equal(JSON.parse(fs.readFileSync(toc)).tracks.length, 21);
+});
+
+test('GUI server: a folder as one bundle, opened file by file', { timeout: 30000 }, async t => {
+    const { dir, url, tok, H, until, idle, post } = await gui(t), image = fs.readFileSync(path.join(__dirname, 'fixtures/blue-marble.jpg')), text = Buffer.from('hello '.repeat(9000));
+    const json = async r => (await r).json(), done = async j => (await until(s => s.jobs.some(x => x.id === j.id && ['done', 'failed'].includes(x.state)))).jobs.find(x => x.id === j.id);
+    const send = (b, name, body) => fetch(`${url.origin}/upload?${new URLSearchParams({ ...b, name, mtime: 1e12 })}`, { method: 'POST', headers: H, body });
+    const load = async (id, entry) => fetch(`${url.origin}/download?${new URLSearchParams({ id, t: tok, ...(entry && { entry }) })}`);
+    await until(s => s.list);
+    const b = await json(post('bundle', { name: 'trip/pics' }));
+    for (const [n, x] of [['blue-marble.jpg', image], ['süb/é.txt', text]]) assert.equal((await send(b, n, x)).status, 200);
+    assert.equal((await send(b, 'süb/é.txt', text)).status, 400); // the same name twice
+    assert.equal((await send(b, '../../up', text)).status, 200); // stays inside
+    let j = await done((await json(post('bundleDone', { ...b, compress: true, verify: true }))).job); assert.equal(j.state, 'done');
+    let s = await until(s => idle(s) && s.list.files.length === 1), f = s.list.files[0];
+    assert.equal(f.name, 'trip/pics'); assert(f.bundle); assert(f.size < image.length + 2000); // the text shrank
+    assert.deepEqual(f.entries.map(e => [e.name, e.size]).sort(), [['blue-marble.jpg', image.length], ['süb/é.txt', text.length], ['up', text.length]]);
+    assert.deepEqual(await json(post('clashes', { names: ['trip/pics', 'trip', 'other'] })), { names: ['trip/pics'], folders: ['trip'] });
+
+    // Its contents are read from the disc once, then files come out one by one.
+    fs.rmSync(path.join(dir, 'bundles.json')); await post('refresh', {}); await until(s => idle(s) && s.list.files[0] && !s.list.files[0].entries);
+    j = await done((await json(post('preview', { name: 'trip/pics' }))).job); assert((await until(s => s.list.files[0].entries)).list.files[0].entries.length === 3);
+    const r = await load(j.preview, 'süb/é.txt'); assert(Buffer.from(await r.arrayBuffer()).equals(text)); assert.match(r.headers.get('content-disposition'), /''%C3%A9\.txt$/);
+    assert(Buffer.from(await (await load(j.preview, 'blue-marble.jpg')).arrayBuffer()).equals(image)); assert.equal((await load(j.preview, 'nope')).status, 404);
+    assert.equal((await json(post('preview', { name: 'trip/pics' }))).job.id, j.id);
+    j = await done((await json(post('get', { name: 'trip/pics' }))).job); assert.match((await load(j.download)).headers.get('content-disposition'), /''pics\.zip$/);
+
+    await post('mv', { from: 'trip/pics', to: 'pics' }); s = await until(s => idle(s) && s.list.files[0].name === 'pics'); assert.equal(s.list.files[0].entries.length, 3);
+    const c = await json(post('bundle', { name: 'x' })); await post('bundleDrop', c); assert.equal((await send(c, 'a', text)).status, 400);
+    await post('rm', { name: 'pics' }); await until(s => idle(s) && !s.list.files.length);
 });

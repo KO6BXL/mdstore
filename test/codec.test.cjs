@@ -31,7 +31,8 @@ test('refuses to return wrong data when too damaged', () => {
 test('rejects random noise', () => assert.throws(() => c.decode(rnd(50000)), c.DamagedError));
 test('titles and paths', () => {
     assert.deepEqual(c.parseTitle(c.makeTitle('docs/résumé.pdf', 12345)), { name: 'docs/resume.pdf', size: 12345 });
-    assert.equal(c.parseTitle('LP:Some Song'), null);
+    assert.equal(c.parseTitle('LP:Some Song'), null); assert.equal(c.parseTitle('/*5'), null);
+    assert.deepEqual(c.parseTitle(c.makeTitle('a/' + 'x'.repeat(90), 5, true)), { name: c.toTitleName('a/' + 'x'.repeat(90)), size: 5, bundle: true });
     const long = 'x'.repeat(200); assert.notEqual(c.toTitleName(long + '1.jpg'), c.toTitleName(long + '2.jpg'));
     assert.equal(c.cleanPath('../../etc/passwd'), 'etc/passwd'); assert.throws(() => c.cleanPath('../..'));
 });

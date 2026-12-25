@@ -4,7 +4,7 @@ Files are fetched whole on first read and kept in a local cache. Changes go to t
 are written to the disc by a single worker thread once things have been quiet for a few seconds. The
 worker compares what the disc holds with what it should hold, and runs one mdstore command at a time.
 """
-import argparse, datetime, errno, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unicodedata
+import argparse, datetime, errno, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unicodedata, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(HERE, '..', 'mdstore.cjs')
@@ -44,6 +44,22 @@ class File:
         self.opens = 0
         self.want = False     # someone is waiting for the contents
         self.error = 0
+        self.member = None    # (bundle, name) for a file inside a bundle
+
+
+class Bundle(File):
+    """One track that holds a folder. It can be renamed, but what is inside is read-only."""
+
+    def __init__(self, path, size=0, mtime=0.0, disc=None, entries=None):
+        super().__init__(path, size, mtime, disc)
+        self.tree = None      # name -> (size, time), once known
+        self.members = {}
+        self.fill(entries)
+
+    def fill(self, entries):
+        if entries is not None:
+            self.tree = {e['name']: (e['size'], e['mtime'] / 1000 or self.mtime) for e in entries}
+            self.folders = {n[:m.start()] for n in self.tree for m in re.finditer('/', n)}
 
 
 class Disc:
@@ -53,6 +69,7 @@ class Disc:
         self.cv = threading.Condition(threading.RLock())
         self.cache, self.verify = cache, verify
         self.files, self.dirs, self.handles = {}, {'/'}, {}
+        self.bundles = {}     # path -> Bundle; the path is in dirs too
         self.gone = set()     # names on the disc that should be deleted
         self.held = {}        # every file on the disc right now: name -> size
         self.stored = {}      # the same, but name -> rough size after compression
@@ -65,6 +82,13 @@ class Disc:
         self.busy = self.error = None
         self.retry_at = 0.0
         self.wrote = 0
+
+    def every(self):
+        return [*self.files.values(), *self.bundles.values()]
+
+    def bundle_at(self, path):
+        """The bundle that this path leads into, if any."""
+        return next((b for p, b in self.bundles.items() if path.startswith(p + '/')), None)
 
     # ---- running mdstore ----
     def run(self, *args, check=True):
@@ -112,7 +136,8 @@ class Disc:
     def load(self, listing):
         self.took(listing)
         now = time.time()
-        self.files, self.dirs, self.gone = {}, {'/'}, set()
+        self.files, self.dirs, self.gone, self.bundles = {}, {'/'}, set(), {}
+        bundles = []
         for f in listing['files']:
             if not f['data']:
                 continue
@@ -121,9 +146,19 @@ class Disc:
             if disc_name(path) != path or os.path.normpath(path) != path or path in self.files or f['name'].startswith((HIDDEN, SWAP)):
                 log('not shown:', f['name'])
                 continue
-            self.files[path] = File(path, f['size'], now, f['name'])
+            if f.get('bundle'):
+                bundles.append(Bundle(path, f['size'], now, f['name'], f.get('entries')))
+            else:
+                self.files[path] = File(path, f['size'], now, f['name'])
         for path in list(self.files):
             self.add_parents(path)
+        for b in sorted(bundles, key=lambda b: b.path):
+            if b.path in self.dirs or b.path in self.files or self.bundle_at(b.path):
+                log('not shown, the name is used twice:', b.path)
+                continue
+            self.bundles[b.path] = b
+            self.dirs.add(b.path)
+            self.add_parents(b.path)
         for path in [p for p in self.files if p in self.dirs]:
             log('not shown, a folder has the same name:', path)
             del self.files[path]
@@ -141,21 +176,21 @@ class Disc:
         return size + PER_FILE
 
     def pending(self):
-        return [f for f in self.files.values() if not self.hidden(f) and (f.dirty or (f.disc and f.disc != disc_name(f.path)[1:]))]
+        return [f for f in self.every() if not self.hidden(f) and (f.dirty or (f.disc and f.disc != disc_name(f.path)[1:]))]
 
     def hidden(self, f):
         return os.path.basename(f.path).startswith(HIDDEN)
 
     def next_action(self):
-        for f in self.files.values():
+        for f in self.every():
             if f.want:
                 return ('get', f)
         now = time.time()
         if now < self.retry_at or (now - self.changed < SETTLE and not self.flushing):
             return None
         want = lambda f: disc_name(f.path)[1:]
-        live = [f for f in self.files.values() if not self.hidden(f)]
-        owner = {f.disc: f for f in self.files.values() if f.disc}
+        live = [f for f in self.every() if not self.hidden(f)]
+        owner = {f.disc: f for f in self.every() if f.disc}
         blocked = None
         for f in live:
             if f.disc and not f.dirty and want(f) != f.disc:
@@ -241,12 +276,12 @@ class Disc:
             return {'message': 'A different disc is in the player', 'code': 'disc-changed'}
         with self.cv:
             self.took(r['list'])
-            for f in self.files.values():
+            for f in self.every():
                 if f.disc in self.suspect and f.disc not in now:
                     # A half-done rename or replacement. Find it under its new name, or write it again.
                     n = disc_name(f.path)[1:]
                     f.disc = n if n in now else None
-                    if f.disc is None and f.fd is not None:
+                    if f.disc is None and f.fd is not None and not isinstance(f, Bundle):
                         f.dirty = True
             self.suspect = set()
         return None
@@ -255,13 +290,15 @@ class Disc:
         with self.cv:
             self.seq += 1
             version, name, out = f.version, f.disc, os.path.join(self.cache, f'r{self.seq}')
-        r = self.run('get', '-o', out, '--', './' + name)
+        r = self.run('get', '--raw', '-o', out, '--', './' + name)
         if 'saved' not in r:
             return r.get('error') or {'message': 'nothing was read'}
         with self.cv:
             if f.version == version and f.fd is None:
                 self.adopt(f, r['saved']['path'])
                 f.packed = r['saved']['compressed']
+                if isinstance(f, Bundle):
+                    f.fill(next(x.get('entries') for x in r['list']['files'] if x.get('bundle') and x['name'] == name))
         return None
 
     def adopt(self, f, path):
@@ -304,7 +341,7 @@ class Disc:
         with self.cv:
             self.took(r['list'])
             f.disc = name
-            if f not in self.files.values():
+            if f not in self.every():
                 self.gone.discard(old)
                 self.gone.add(name)
 
@@ -377,7 +414,44 @@ def make_operations(base, d, ready):
             ready()
 
         # -- helpers (call with d.cv held) --
+        def contents(self, b):
+            if b.tree is None:
+                self.local(b)
+                if b.tree is None:
+                    fail(errno.EIO)
+
+        def read_only(self, *paths):
+            if any(d.bundle_at(p) for p in paths):
+                fail(errno.EROFS)
+
+        def unpack(self, f):
+            b, name = f.member
+            self.local(b)
+            if f.fd is not None:   # someone else was quicker
+                return
+            d.seq += 1
+            path = os.path.join(d.cache, f'm{d.seq}')
+            try:
+                with zipfile.ZipFile(b.cache) as z, z.open(name) as src, open(path, 'xb') as out:
+                    shutil.copyfileobj(src, out)
+                if os.path.getsize(path) != f.size:
+                    raise ValueError('wrong size')
+            except Exception as e:   # damaged archives raise all sorts of things
+                log('could not unpack', f.path, repr(e))
+                fail(errno.EIO)
+            f.cache, f.fd = path, os.open(path, os.O_RDONLY)
+
         def file(self, path):
+            b = d.bundle_at(path)
+            if b:
+                self.contents(b)
+                name = path[len(b.path) + 1:]
+                if name not in b.tree:
+                    fail(errno.EISDIR if name in b.folders else errno.ENOENT)
+                if name not in b.members:
+                    b.members[name] = File(path, *b.tree[name])
+                    b.members[name].member = (b, name)
+                return b.members[name]
             f = d.files.get(path)
             if not f:
                 fail(errno.EISDIR if path in d.dirs else errno.ENOENT)
@@ -389,6 +463,7 @@ def make_operations(base, d, ready):
                 path.encode()
             except UnicodeEncodeError:
                 fail(errno.EINVAL)
+            self.read_only(path)
             if os.path.dirname(path) not in d.dirs:
                 fail(errno.ENOENT)
             if os.path.basename(path).startswith(HIDDEN):
@@ -399,11 +474,13 @@ def make_operations(base, d, ready):
                 fail(errno.EINVAL)
             if len(n) - 1 > 80:
                 fail(errno.ENAMETOOLONG)
-            if any(f is not ignore and f.path != path and disc_name(f.path) == n for f in d.files.values()):
+            if any(f is not ignore and f.path != path and disc_name(f.path) == n for f in d.every()):
                 fail(errno.EEXIST)   # would clash once accents are simplified
 
         def local(self, f):
             """Waits until the contents are in the cache."""
+            if f.member and f.fd is None:
+                return self.unpack(f)
             while f.fd is None:
                 if f.disc is None:
                     fail(errno.EIO)
@@ -463,7 +540,10 @@ def make_operations(base, d, ready):
         def getattr(self, path, fh=None):
             with d.cv:
                 me = {'st_uid': os.getuid(), 'st_gid': os.getgid()}
-                if path in d.dirs:
+                b = None if path in d.dirs else d.bundle_at(path)
+                if b:
+                    self.contents(b)
+                if path in d.dirs or b and path[len(b.path) + 1:] in b.folders:
                     return {**me, 'st_mode': stat.S_IFDIR | 0o755, 'st_nlink': 2, 'st_mtime': int(started * 1e9), 'st_ctime': int(started * 1e9), 'st_atime': int(started * 1e9)}
                 f = d.handles[fh] if fh in d.handles else self.file(path)
                 t = int(f.mtime * 1e9)
@@ -471,17 +551,22 @@ def make_operations(base, d, ready):
 
         def readdir(self, path, fh):
             with d.cv:
-                if path not in d.dirs:
+                b = d.bundles.get(path) or d.bundle_at(path)
+                names = [*d.dirs, *d.files]
+                if b:
+                    self.contents(b)
+                    names = [f'{b.path}/{n}' for n in [*b.folders, *b.tree]]
+                if path not in d.dirs and path not in names:
                     fail(errno.ENOENT)
                 pre = path.rstrip('/') + '/'
-                kids = [p[len(pre):] for p in [*d.dirs, *d.files] if p != '/' and p.startswith(pre) and '/' not in p[len(pre):]]
+                kids = [p[len(pre):] for p in names if p != '/' and p.startswith(pre) and '/' not in p[len(pre):]]
                 return ['.', '..', *sorted(kids)]
 
         def statfs(self, path):
             with d.cv:
                 b, waiting = 4096, sum(d.cost(f) for f in d.files.values() if f.dirty and not f.disc)
                 free = max(0, d.free - waiting) // b
-                return {'f_bsize': b, 'f_frsize': b, 'f_blocks': d.total // b, 'f_bfree': free, 'f_bavail': free, 'f_files': 254, 'f_ffree': max(0, MAX_FILES - len(d.files)), 'f_namemax': 80}
+                return {'f_bsize': b, 'f_frsize': b, 'f_blocks': d.total // b, 'f_bfree': free, 'f_bavail': free, 'f_files': 254, 'f_ffree': max(0, MAX_FILES - len(d.every())), 'f_namemax': 80}
 
         def chmod(self, path, mode):
             return 0
@@ -519,7 +604,7 @@ def make_operations(base, d, ready):
                 self.check(path)
                 if path in d.files:
                     fail(errno.EEXIST)
-                if len(d.files) >= MAX_FILES:
+                if len(d.every()) >= MAX_FILES:
                     fail(errno.ENOSPC)
                 f = File(path)
                 self.room(f, 0)
@@ -531,6 +616,8 @@ def make_operations(base, d, ready):
         def open(self, path, flags):
             with d.cv:
                 f = self.file(path)
+                if f.member and flags & (os.O_ACCMODE | os.O_TRUNC) != os.O_RDONLY:
+                    fail(errno.EROFS)
                 if flags & os.O_TRUNC and flags & os.O_ACCMODE != os.O_RDONLY:
                     self.blank(f)
                     self.touch(f)
@@ -555,6 +642,7 @@ def make_operations(base, d, ready):
 
         def truncate(self, path, length, fh=None):
             with d.cv:
+                self.read_only(path)
                 f = d.handles[fh] if fh in d.handles else self.file(path)
                 if length == 0:
                     self.blank(f)
@@ -581,10 +669,15 @@ def make_operations(base, d, ready):
                 f.opens -= 1
                 if f.dirty:
                     self.changed()
+                if f.member and not f.opens and f.fd is not None:   # quick to unpack again
+                    os.close(f.fd)
+                    os.unlink(f.cache)
+                    f.fd = None
             return 0
 
         def unlink(self, path):
             with d.cv:
+                self.read_only(path)
                 self.drop(self.file(path))
                 del d.files[path]
                 self.changed()
@@ -601,7 +694,8 @@ def make_operations(base, d, ready):
 
         def rmdir(self, path):
             with d.cv:
-                if any(p.startswith(path + '/') for p in [*d.dirs, *d.files]):
+                self.read_only(path)
+                if path in d.bundles or any(p.startswith(path + '/') for p in [*d.dirs, *d.files]):
                     fail(errno.ENOTEMPTY)
                 d.dirs.discard(path)
             return 0
@@ -610,6 +704,7 @@ def make_operations(base, d, ready):
             with d.cv:
                 if old == new:
                     return 0
+                self.read_only(old, new)
                 if old in d.files:
                     f = d.files[old]
                     if new in d.dirs:
@@ -622,19 +717,20 @@ def make_operations(base, d, ready):
                 elif old in d.dirs:
                     if new in d.files:
                         fail(errno.ENOTDIR)
-                    if any(p.startswith(new + '/') for p in [*d.dirs, *d.files]):
+                    if new in d.bundles or any(p.startswith(new + '/') for p in [*d.dirs, *d.files]):
                         fail(errno.ENOTEMPTY)
-                    moves = {p: new + p[len(old):] for p in d.files if p.startswith(old + '/')}
-                    self.check(new)
-                    names = {disc_name(f.path) for f in d.files.values() if f.path not in moves}
+                    moves = {p: new + p[len(old):] for p in [*d.files, *d.bundles] if p == old or p.startswith(old + '/')}
+                    self.check(new, ignore=d.bundles.get(old))
+                    names = {disc_name(f.path) for f in d.every() if f.path not in moves}
                     for n in moves.values():
                         if len(disc_name(n)) - 1 > 80:
                             fail(errno.ENAMETOOLONG)
                         if disc_name(n) in names:
                             fail(errno.EEXIST)
                     for a, b in moves.items():
-                        d.files[b] = d.files.pop(a)
-                        d.files[b].path = b
+                        kind = d.bundles if a in d.bundles else d.files
+                        kind[b] = kind.pop(a)
+                        kind[b].path = b
                     d.dirs = {new + p[len(old):] if p == old or p.startswith(old + '/') else p for p in d.dirs}
                 else:
                     fail(errno.ENOENT)
@@ -693,7 +789,7 @@ def serve(a):
         d.load(r['list'])
         with open(a.lock, 'w') as h:
             json.dump({'pid': os.getpid(), 'mountpoint': a.folder}, h)
-        ops = make_operations(mfusepy.Operations, d, lambda: tell(ready=len(d.files)))
+        ops = make_operations(mfusepy.Operations, d, lambda: tell(ready=len(d.every())))
         class FUSE(mfusepy.FUSE):
             def rename_fuse_3(self, old, new, flags):
                 if flags & 2:     # RENAME_EXCHANGE; programs fall back when it is refused
