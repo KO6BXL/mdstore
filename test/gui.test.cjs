@@ -31,6 +31,14 @@ test('GUI server: upload, move, download, delete, and refuses strangers', { time
     assert.equal((await look()).id, j.id); // read once
     await post('refresh', {}); assert.notEqual((await look()).id, j.id); // the disc may have changed
     await until(idle);
+    const text = Buffer.from('hello minidisc\n'.repeat(40000)); // the same file with and without compression
+    for (const compress of [0, 1]) await fetch(`${url.origin}/upload?${new URLSearchParams({ name: `papers/${compress}.txt`, compress })}`, { method: 'POST', headers: H, body: text });
+    const sizes = (await until(s => idle(s) && s.list.files.length === 3)).list.files.slice(1);
+    assert(sizes.every(f => f.size === text.length)); assert(sizes[0].stored > text.length * 0.9); assert(sizes[1].stored < text.length / 10);
+    for (const kind of ['get', 'preview']) {
+        const { job } = await (await post(kind, { name: 'papers/1.txt' })).json(), j = (await until(s => s.jobs.some(x => x.id === job.id && x.state === 'done'))).jobs.find(x => x.id === job.id);
+        assert(Buffer.from(await (await fetch(`${url.origin}/download?id=${j.download || j.preview}&t=${tok}`)).arrayBuffer()).equals(text));
+    }
     await post('rm', { name: 'papers' }); await until(s => idle(s) && s.list.files.length === 0);
     await post('rm', { name: 'nope' }); const e = await until(s => s.jobs.some(j => j.state === 'failed'));
     assert.match(e.jobs.find(j => j.state === 'failed').message, /Not on this disc/);

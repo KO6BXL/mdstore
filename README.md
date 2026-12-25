@@ -46,6 +46,10 @@ To try it without a player, set `MDSTORE_FAKE` to a folder that will act as the 
 
     MDSTORE_FAKE=/tmp/disc mdstore gui
 
+Tick **Compress** in the file browser (on by default) to make the files you add take less space. They keep their names and open
+as usual: `get`, the file browser and the mounted folder all decompress them while reading. Files that would not shrink, such as
+photos and zips, are stored as they are. `put` and the mounted folder never compress the files you add.
+
 In the file browser, click a file name to preview text, images, audio, video and PDFs without saving them. The whole file is
 read from the disc first, then kept until the disc changes or you choose Refresh. Archives and Office files are saved instead.
 
@@ -56,7 +60,8 @@ read from the disc first, then kept until the disc changes or you choose Refresh
 
 - A file is read from the disc in full the first time a program opens and reads it, then kept in `~/.cache/mdstore` until unmount.
 - Changes are cached at once and written after 4 quiet seconds, then read back to check them (`--no-verify` skips that).
-  Any edit rewrites the whole file. `fsync` only reaches the cache.
+  Any edit rewrites the whole file, compressed again if it was added that way. Replacing a file, as many editors do when saving,
+  stores the new one uncompressed. `fsync` only reaches the cache.
 - `mdstore umount` refuses to unmount if writing fails. A plain `fusermount3 -u` returns at once and keeps writing in the background.
 - Files that never reached the disc are saved to `~/mdstore-unsaved-<time>`, or recovered there by the next mount after a crash.
 - Every change first checks that the same disc is in the player.
@@ -67,6 +72,7 @@ read from the disc first, then kept until the disc changes or you choose Refresh
 ## Limits
 - About 140 MB per 80-minute disc, 254 files, no editing in place.
 - Track titles share a small space, so many long names can fill it. Zip large numbers of small files.
+- Compressed files can hold more than that, but how much more depends on their contents.
 - Accents are simplified in listings. The original name is restored on `get`, unless the file was moved or renamed.
 
 ## Tests

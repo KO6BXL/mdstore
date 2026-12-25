@@ -39,6 +39,7 @@ class File:
         self.fd = None        # open cache file, once the contents are local
         self.cache = None
         self.dirty = False
+        self.packed = False   # added with compression, so edits keep it
         self.version = 0
         self.opens = 0
         self.want = False     # someone is waiting for the contents
@@ -54,6 +55,7 @@ class Disc:
         self.files, self.dirs, self.handles = {}, {'/'}, {}
         self.gone = set()     # names on the disc that should be deleted
         self.held = {}        # every file on the disc right now: name -> size
+        self.stored = {}      # the same, but name -> rough size after compression
         self.suspect = set()  # names a failed command may or may not have changed
         self.free = self.total = 0
         self.signature = None
@@ -105,6 +107,7 @@ class Disc:
         self.signature = listing['signature']
         self.free, self.total = listing['free'], listing['total']
         self.held = {f['name']: f['size'] for f in listing['files'] if f['data']}
+        self.stored = {f['name']: f['stored'] for f in listing['files'] if f['data']}
 
     def load(self, listing):
         self.took(listing)
@@ -131,8 +134,11 @@ class Disc:
             self.dirs.add(path)
 
     # ---- worker ----
-    def cost(self, f):
-        return f.size + PER_FILE
+    def cost(self, f, size=None):
+        size = f.size if size is None else size
+        if f.packed and f.disc in self.held:   # assume that only what was added does not shrink
+            size = min(size, self.stored[f.disc] + max(0, size - self.held[f.disc]))
+        return size + PER_FILE
 
     def pending(self):
         return [f for f in self.files.values() if not self.hidden(f) and (f.dirty or (f.disc and f.disc != disc_name(f.path)[1:]))]
@@ -255,6 +261,7 @@ class Disc:
         with self.cv:
             if f.version == version and f.fd is None:
                 self.adopt(f, r['saved']['path'])
+                f.packed = r['saved']['compressed']
         return None
 
     def adopt(self, f, path):
@@ -267,10 +274,10 @@ class Disc:
         with self.cv:
             if not f.dirty or f.fd is None or self.files.get(f.path) is not f:
                 return None    # changed its mind since this was picked
-            version, path = f.version, f.path
+            version, path, packed = f.version, f.path, f.packed
             shutil.copyfile(f.cache, snap)
             os.utime(snap, (f.mtime, f.mtime))
-        flags = ['--verify'] if self.verify else []
+        flags = ['--verify'] * self.verify + ['--compress'] * packed
         r = self.run('put', '--force', *flags, '--name=' + path[1:], '--', snap)
         with self.cv:
             if 'error' in r or 'list' not in r:
@@ -416,7 +423,7 @@ def make_operations(base, d, ready):
                 f.fd = os.open(f.cache, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
             else:
                 os.ftruncate(f.fd, 0)
-            f.size = 0
+            f.size, f.packed = 0, False
 
         def touch(self, f):
             first = not f.dirty
@@ -432,7 +439,7 @@ def make_operations(base, d, ready):
         def room(self, f, size):
             others = sum(d.cost(o) for o in d.files.values() if o.dirty and o is not f and not self_hidden(o))
             back = {n for n in d.gone} | {o.disc for o in d.files.values() if o.disc and (o.dirty or o is f)}
-            if size + PER_FILE + others > d.free + sum(d.held.get(n, 0) + PER_FILE for n in back):
+            if d.cost(f, size) + others > d.free + sum(d.stored.get(n, 0) + PER_FILE for n in back):
                 fail(errno.ENOSPC)
 
         def handle(self, f):

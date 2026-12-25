@@ -13,7 +13,7 @@ button.primary{background:var(--accent);color:var(--accent-ink);border-color:var
 button.danger{color:var(--bad)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .bar{height:8px;background:var(--soft);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
 #space{margin:16px 0}
-#tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}#tools label{margin-left:auto;display:flex;gap:6px;align-items:center}
+#tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}#tools label{display:flex;gap:6px;align-items:center}#tools label:first-of-type{margin-left:auto}#tools label+label{margin-left:8px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 #crumbs{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 #crumbs button,.name{border:0;background:none;padding:4px 6px;text-align:left}
@@ -41,6 +41,7 @@ dialog div{display:flex;gap:8px;justify-content:flex-end}
 <div><button id="refresh">Refresh</button> <button id="format" class="danger">Erase disc…</button></div></header>
 <div id="space"><div class="bar"><i id="used" style="width:0"></i></div><div class="dim small" id="free">&nbsp;</div></div>
 <div id="tools"><button class="primary" id="add">Add files…</button><button id="addDir">Add folder…</button><button id="mkdir">New folder…</button>
+<label title="Files take less space on the disc and open as usual, here and when mounted. Files that would not shrink, such as photos and zips, are stored as they are."><input type="checkbox" id="compress" checked> Compress</label>
 <label title="Reads each file back after writing. Takes longer."><input type="checkbox" id="verify" checked> Check after writing</label></div>
 <div class="card" id="files"><nav id="crumbs" aria-label="Folder"></nav><div id="rows"></div></div>
 <section id="jobs" hidden><h2>Activity <button id="clear" class="small">Clear finished</button></h2><div class="card" id="joblist" aria-live="polite"></div></section>
@@ -67,7 +68,7 @@ async function walk(en,pre,out){if(en.isFile)out.push({file:await new Promise((a
 async function upload(items,to){if(!items.length)return;
  const have=new Set((S.list?.files||[]).filter(f=>f.data).map(f=>f.name)),clash=items.filter(i=>have.has(join(to,i.rel)));let force=0;
  if(clash.length){if(!await ask(`${clash.length===1?clash[0].rel+' is':clash.length+' files are'} already on the disc. Replace?`,'Replace'))return;force=1}
- for(const {file,rel} of items){const q=new URLSearchParams({name:join(to,rel),mtime:file.lastModified,verify:$('verify').checked?1:0,force});
+ for(const {file,rel} of items){const q=new URLSearchParams({name:join(to,rel),mtime:file.lastModified,verify:$('verify').checked?1:0,compress:$('compress').checked?1:0,force});
   try{const r=await fetch('upload?'+q,{method:'POST',headers:{'X-Token':T},body:file});if(!r.ok)await ask(rel+': '+((await r.json()).error||'could not be added'),'OK')}catch{await ask(rel+' could not be added.','OK')}}}
 const fileUrl=id=>`download?id=${id}&t=${encodeURIComponent(T)}`,saveFile=id=>el('a',{href:fileUrl(id),download:''}).click();
 const status=j=>j.state==='running'?(j.total?`${j.phase} ${Math.floor(100*j.done/j.total)}%${j.eta?' · '+time(j.eta):''}`:'Working…'):j.state==='failed'?j.message||'Stopped':j.state==='done'?(j.note||'Done'):'Waiting';
@@ -117,7 +118,7 @@ function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.
   if(full){r.draggable=true;r.ondragstart=e=>{dragName=full;e.dataTransfer.setData('text/plain',full)};r.ondragend=()=>dragName=null}if(dir)target(r,()=>full);rows.append(r)};
  for(const [d,s] of [...dirs].sort()){const full=pre+d;row('📁',act(d,()=>go(full),'name'),s?human(s):'empty',mvrm(full),full,true)}
  for(const f of fs.sort((a,b)=>b.data-a.data||(a.data?a.name.localeCompare(b.name):a.index-b.index))){
-  if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
+  if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size)+(f.stored<f.size*.9?` (${human(f.stored)} on disc)`:''),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
   else row('🎵',el('span',{className:'name dim',textContent:f.title||'(untitled track)'}),'music',[act('Delete',async()=>{if(await ask(`Delete the music track “${f.title}”? This can’t be undone.`,'Delete'))post('rmTrack',{index:f.index,title:f.title})},'danger')])}
  if(!rows.children.length)rows.append(el('div',{className:'empty',textContent:'Nothing here yet. Drop files here to write them to the disc.'}))}
 function renderJobs(){const js=S.jobs.filter(j=>j.label!=='Reading the disc'||j.state==='failed');$('jobs').hidden=!js.length;$('joblist').replaceChildren(...js.slice().reverse().map(j=>{

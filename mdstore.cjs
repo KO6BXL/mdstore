@@ -3,6 +3,7 @@
 const fs = require('fs'), path = require('path');
 const { parseArgs } = require('util');
 const codec = require('./lib/codec.cjs');
+const { blocksIn } = require('./lib/device.cjs');
 
 const HELP = `mdstore - keep files on a MiniDisc
 
@@ -27,7 +28,8 @@ const { values: opt, positionals } = parseArgs({
         to: { type: 'string' }, name: { type: 'string' }, out: { type: 'string', short: 'o' }, expect: { type: 'string' }, port: { type: 'string' },
         verify: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, yes: { type: 'boolean' },
         json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, 'no-open': { type: 'boolean' }, 'no-verify': { type: 'boolean' },
-        'expect-disc': { type: 'string' }, relist: { type: 'boolean' },
+        // Used by the GUI and the mount, so not in the help.
+        'expect-disc': { type: 'string' }, relist: { type: 'boolean' }, compress: { type: 'boolean' },
     },
 });
 const [cmd, ...args] = positionals;
@@ -63,7 +65,12 @@ const checkCancel = () => { if (cancelled) throw new Error('Cancelled'); };
 
 // Identifies the disc by its contents, so queued changes are never applied to a different one.
 const signature = disc => codec.sha256(Buffer.from(JSON.stringify(disc.tracks.map(t => [t.title, t.seconds])))).slice(0, 16);
-const files = disc => disc.tracks.map(t => ({ ...t, ...(codec.parseTitle(t.title) || {}), data: !!codec.parseTitle(t.title) }));
+const usable = blocks => Math.floor(blocks * codec.PAYLOAD / 1.13); // file contents that fit, after error correction
+const files = disc => disc.tracks.map(t => {
+    const p = codec.parseTitle(t.title);
+    // stored: roughly what the contents take up on the disc, which is less than size for a compressed file.
+    return p ? { ...t, ...p, stored: Math.min(p.size, usable(blocksIn(t.seconds))), data: true } : { ...t, data: false };
+});
 
 function select(disc, names) {
     const all = files(disc), out = new Map();
@@ -99,8 +106,8 @@ async function readFile(dev, f, phase = 'Reading') {
 const commands = {
     async ls(dev) {
         const d = await dev.list(), fl = files(d);
-        const free = Math.max(0, d.freeBlocks - RESERVE) * codec.PAYLOAD / 1.13, total = d.totalBlocks * codec.PAYLOAD / 1.13;
-        emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, free: Math.floor(free), total: Math.floor(total), files: fl });
+        const free = usable(Math.max(0, d.freeBlocks - RESERVE)), total = usable(d.totalBlocks);
+        emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, free, total, files: fl });
         for (const f of fl) say(f.data ? `${human(f.size).padStart(10)}  ${f.name}` : `${'music'.padStart(10)}  #${f.index + 1} ${f.title || '(untitled)'}`);
         say(`${fl.length ? '' : 'Empty disc. '}About ${human(free)} free of ${human(total)}`);
     },
@@ -120,7 +127,7 @@ const commands = {
         if (disc.tracks.length + list.length > 254) throw new Error(`A MiniDisc holds at most 254 tracks. Put many small files in a .zip or .tar first.`);
         for (const [i, f] of list.entries()) {
             checkCancel();
-            const enc = codec.encode(fs.readFileSync(f.path), f);
+            const enc = codec.encode(fs.readFileSync(f.path), { ...f, compress: opt.compress });
             const need = enc.length / codec.BLOCK;
             if (need > disc.freeBlocks - RESERVE) throw new Error(`Not enough space for ${f.name}: needs ${human(need * codec.BLOCK)}, ${human(Math.max(0, disc.freeBlocks - RESERVE) * codec.BLOCK)} left`);
             const size = fs.statSync(f.path).size;
@@ -157,7 +164,7 @@ const commands = {
             }
             if (Number.isFinite(meta.mtime)) fs.utimesSync(dest, new Date(), new Date(meta.mtime));
             say(`Saved ${dest} (${human(content.length)})`);
-            emit({ event: 'saved', name, path: dest });
+            emit({ event: 'saved', name, path: dest, compressed: meta.enc !== 'raw' });
         }
     },
     async verify(dev) {
