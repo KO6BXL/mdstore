@@ -59,6 +59,22 @@ def editors(e):
     e.umount(); assert 'swp' not in e.log(), e.log()
     e.mount(); assert e.tree() == {'doc': b'v2', 'x': b'Y', 'y': b'X'}, e.tree(); e.umount()
 
+def compressed(e):
+    line = b'hello minidisc\n'; big = line * 7_000_000    # 105 MB each: only fit together because they are compressed
+    w(e.root + '/log', big); stored = lambda: {f['name']: f['stored'] for f in json.loads(e.md('ls', '--json').stdout.split('\n')[0])['files']}
+    for n in ('a', 'b', 'c'): e.md('put', '--compress', '--name=' + n, e.root + '/log')
+    assert all(v < 1e6 for v in stored().values()), stored()
+    e.mount(); m = e.m; assert os.path.getsize(m + '/a') == len(big) and open(m + '/a', 'rb').read() == big
+    with open(m + '/a', 'ab') as f: f.write(b'more')     # an edit keeps the file compressed
+    os.remove(m + '/b'); os.remove(m + '/c')             # and this frees what they really took up
+    def fill():
+        with open(m + '/x', 'wb', 0) as f:
+            for _ in range(200): f.write(b'\1' * 1_000_000)
+    raises(errno.ENOSPC, fill); os.remove(m + '/x'); w(m + '/new', line * 100_000)
+    e.umount(); s = stored(); assert set(s) == {'a', 'new'} and s['a'] < 1e6 and s['new'] > 1.4e6, s
+    e.mount(); assert e.tree() == {'a': big + b'more', 'new': line * 100_000}; w(m + '/a', line * 100_000)
+    e.umount(); assert stored()['a'] > 1.4e6
+
 def full(e):
     e.mount(); m = e.m
     def fill():
@@ -131,6 +147,6 @@ def run(f):
     except BaseException as x:
         import traceback; return f'FAIL {f.__name__} seed={getattr(e, "seed", "")}\n{traceback.format_exc()}\n{e.log()[-2500:]}'
     finally: e.close()
-cases = [f for f in [chaos_flaky, chaos, basics, editors, full, swapped, killed, stalled] if not sys.argv[1:] or f.__name__ in sys.argv[1:]]
+cases = [f for f in [chaos_flaky, chaos, basics, editors, compressed, full, swapped, killed, stalled] if not sys.argv[1:] or f.__name__ in sys.argv[1:]]
 with ThreadPoolExecutor(3) as p: out = list(p.map(run, cases))
 print('\n'.join(out)); sys.exit(any(o.startswith('FAIL') for o in out))

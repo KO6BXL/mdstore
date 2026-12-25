@@ -13,7 +13,7 @@ button.primary{background:var(--accent);color:var(--accent-ink);border-color:var
 button.danger{color:var(--bad)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .bar{height:8px;background:var(--soft);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
 #space{margin:16px 0}
-#tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}#tools label{margin-left:auto;display:flex;gap:6px;align-items:center}
+#tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}#tools label{display:flex;gap:6px;align-items:center}#tools label:first-of-type{margin-left:auto}#tools label+label{margin-left:8px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 #crumbs{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 #crumbs button,.name{border:0;background:none;padding:4px 6px;text-align:left}
@@ -22,9 +22,10 @@ button.danger{color:var(--bad)}:focus-visible{outline:2px solid var(--accent);ou
 .row .name{flex:1;min-width:0;overflow-wrap:anywhere}.row .size{white-space:nowrap;font-variant-numeric:tabular-nums}
 .row .acts{display:flex;gap:4px}.row .acts button{padding:3px 8px;font-size:13px}
 .drop{outline:2px dashed var(--accent);outline-offset:-4px;background:var(--soft)}
+#hold{padding:14px;margin-bottom:12px;border-color:var(--accent)}#hold p{margin:0 0 10px;overflow-wrap:anywhere}
 .empty{padding:44px 16px;text-align:center;color:var(--dim)}
 #jobs{margin-top:20px}#jobs .row{flex-wrap:wrap}#jobs .bar{flex-basis:100%}#jobs .t{flex:1;min-width:0;overflow-wrap:anywhere}
-.failed{color:var(--bad)}.done{color:var(--ok)}
+.failed,#free.failed{color:var(--bad)}.done{color:var(--ok)}
 h2{font-size:15px;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:20px;width:min(420px,calc(100vw - 32px))}dialog::backdrop{background:#0007}
 input[type=checkbox]{accent-color:var(--accent)}
@@ -41,21 +42,24 @@ dialog div{display:flex;gap:8px;justify-content:flex-end}
 <div><button id="refresh">Refresh</button> <button id="format" class="danger">Erase disc…</button></div></header>
 <div id="space"><div class="bar"><i id="used" style="width:0"></i></div><div class="dim small" id="free">&nbsp;</div></div>
 <div id="tools"><button class="primary" id="add">Add files…</button><button id="addDir">Add folder…</button><button id="mkdir">New folder…</button>
+<label title="Files take less space on the disc and open as usual, here and when mounted. Files that would not shrink, such as photos and zips, are stored as they are."><input type="checkbox" id="compress" checked> Compress</label>
 <label title="Reads each file back after writing. Takes longer."><input type="checkbox" id="verify" checked> Check after writing</label></div>
+<div class="card" id="hold" role="status" hidden><p id="holdText"></p><p id="holdWhy" class="dim small"></p><button id="holdGo" class="primary"></button> <button id="holdStop">Cancel what is waiting</button></div>
 <div class="card" id="files"><nav id="crumbs" aria-label="Folder"></nav><div id="rows"></div></div>
 <section id="jobs" hidden><h2>Activity <button id="clear" class="small">Clear finished</button></h2><div class="card" id="joblist" aria-live="polite"></div></section>
 <input type="file" id="pick" multiple hidden><input type="file" id="pickDir" webkitdirectory hidden>
-<dialog id="dlg"><form method="dialog"><p id="dlgText"></p><input id="dlgInput"><div><button value="no" formnovalidate>Cancel</button><button value="yes" class="primary" id="dlgOk"></button></div></form></dialog>
+<dialog id="dlg"><form method="dialog"><p id="dlgText"></p><input id="dlgInput"><div><button value="no" formnovalidate>Cancel</button><button value="alt" id="dlgAlt" formnovalidate></button><button value="yes" class="primary" id="dlgOk"></button></div></form></dialog>
 <dialog id="pv" aria-labelledby="pvName"><div id="pvHead"><h2 id="pvName"></h2><button id="pvSave">Save</button><button id="pvClose">Close</button></div><div id="pvBody" tabindex="0"></div></dialog>
 </main><script>
 const T=new URLSearchParams(location.search).get('t'),$=id=>document.getElementById(id);
-let S={list:null,jobs:[]},cwd='',made=new Set(),fetched=new Set(),first=true,dragName=null;
+let S={list:null,jobs:[],hold:null},cwd='',made=new Set(),fetched=new Set(),first=true,dragName=null;
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
 const human=n=>{const u=['B','KB','MB'];let i=0;while(n>=1000&&i<2){n/=1000;i++}return(i?n.toFixed(1):n)+' '+u[i]};
 const time=s=>s<90?s+' s left':Math.round(s/60)+' min left';
 async function post(p,body={}){const r=await fetch(p,{method:'POST',headers:{'X-Token':T},body:JSON.stringify(body)}),o=await r.json();if(r.ok)return o;ask(o.error||'Something went wrong','OK')}
-function ask(text,ok,value){const d=$('dlg'),i=$('dlgInput');$('dlgText').textContent=text;$('dlgOk').textContent=ok;i.hidden=value===undefined;i.value=value??'';d.returnValue='no';if(!d.open)d.showModal();if(!i.hidden)i.select();
- return new Promise(r=>d.onclose=()=>r(d.returnValue==='yes'?(value===undefined?true:i.value.trim()):null))}
+// Gives true or the text typed, null when cancelled, or 'alt' for the optional middle button.
+function ask(text,ok,value,alt){const d=$('dlg'),i=$('dlgInput');$('dlgText').textContent=text;$('dlgOk').textContent=ok;i.hidden=value===undefined;$('dlgAlt').hidden=!alt;$('dlgAlt').textContent=alt||'';i.value=value??'';d.returnValue='no';if(!d.open)d.showModal();if(!i.hidden)i.select();
+ return new Promise(r=>d.onclose=()=>r(d.returnValue==='yes'?(value===undefined?true:i.value.trim()):d.returnValue==='alt'?'alt':null))}
 const join=(a,b)=>a?a+'/'+b:b, base=p=>p.split('/').pop();
 function go(p){cwd=p;render()}
 // Dropping one of our own rows moves it; dropping desktop files adds them.
@@ -65,9 +69,11 @@ function target(e,dir){e.ondragover=v=>{v.preventDefault();v.stopPropagation();e
   const items=[...v.dataTransfer.items].map(i=>i.webkitGetAsEntry?.()).filter(Boolean),out=[];for(const i of items)await walk(i,'',out);upload(out,to)}}
 async function walk(en,pre,out){if(en.isFile)out.push({file:await new Promise((a,b)=>en.file(a,b)),rel:pre+en.name});else{const r=en.createReader();for(;;){const b=await new Promise((a,c)=>r.readEntries(a,c));if(!b.length)break;for(const x of b)await walk(x,pre+en.name+'/',out)}}}
 async function upload(items,to){if(!items.length)return;
- const have=new Set((S.list?.files||[]).filter(f=>f.data).map(f=>f.name)),clash=items.filter(i=>have.has(join(to,i.rel)));let force=0;
- if(clash.length){if(!await ask(`${clash.length===1?clash[0].rel+' is':clash.length+' files are'} already on the disc. Replace?`,'Replace'))return;force=1}
- for(const {file,rel} of items){const q=new URLSearchParams({name:join(to,rel),mtime:file.lastModified,verify:$('verify').checked?1:0,force});
+ const r=await post('clashes',{names:items.map(i=>join(to,i.rel))});if(!r)return;
+ const have=new Set(r.names),clash=items.filter(i=>have.has(join(to,i.rel))),rest=items.length-clash.length;let force=0;
+ if(clash.length){const a=await ask(`${clash.length===1?clash[0].rel+' is':(rest?`${clash.length} of ${items.length}`:`All ${clash.length}`)+' files are'} already on the disc.${rest?` Skip ${clash.length===1?'it':'them'} to add only the other${rest===1?'':' '+rest}.`:''}`,'Replace',undefined,rest?'Skip':'');
+  if(!a)return;if(a==='alt')items=items.filter(i=>!clash.includes(i));else force=1}
+ for(const {file,rel} of items){const q=new URLSearchParams({name:join(to,rel),mtime:file.lastModified,verify:$('verify').checked?1:0,compress:$('compress').checked?1:0,force});
   try{const r=await fetch('upload?'+q,{method:'POST',headers:{'X-Token':T},body:file});if(!r.ok)await ask(rel+': '+((await r.json()).error||'could not be added'),'OK')}catch{await ask(rel+' could not be added.','OK')}}}
 const fileUrl=id=>`download?id=${id}&t=${encodeURIComponent(T)}`,saveFile=id=>el('a',{href:fileUrl(id),download:''}).click();
 const status=j=>j.state==='running'?(j.total?`${j.phase} ${Math.floor(100*j.done/j.total)}%${j.eta?' · '+time(j.eta):''}`:'Working…'):j.state==='failed'?j.message||'Stopped':j.state==='done'?(j.note||'Done'):'Waiting';
@@ -102,7 +108,7 @@ $('pvClose').onclick=()=>$('pv').close();$('pvSave').onclick=()=>saveFile(pv.job
 $('pv').onclose=()=>{const p=pv;pv=null;pvShow();if(p?.url)URL.revokeObjectURL(p.url);if(p?.job?.state==='waiting')post('cancel',{id:p.job.id})};
 function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc');
  $('device').textContent=L?L.device+(L.title?' · '+L.title:'')+(L.writable?'':' · write-protected'):busyList?'Reading the disc…':'No disc loaded';
- $('used').style.width=L?Math.min(100,100*(1-L.free/L.total))+'%':0;$('free').textContent=L?`About ${human(L.free)} free of ${human(L.total)}`:'\u00a0';
+ $('used').style.width=L?Math.min(100,100*(1-L.free/L.total))+'%':0;$('free').textContent=L?`About ${human(L.free)} free of ${human(L.total)} · ${Math.floor(100*L.names)}% of the space for names left`:'\u00a0';$('free').classList.toggle('failed',!!L&&L.names<.05);
  for(const b of ['add','addDir','mkdir','format'])$(b).disabled=!L||!L.writable;
  const c=$('crumbs');c.replaceChildren();['',...cwd.split('/').filter(Boolean)].reduce((p,x,i)=>{const full=i?join(p,x):'';if(i)c.append('/');const b=el('button',{textContent:i?x:'Disc',onclick:()=>go(full)});target(b,()=>full);c.append(b);return full},'');
  const rows=$('rows');rows.replaceChildren();
@@ -117,17 +123,22 @@ function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.
   if(full){r.draggable=true;r.ondragstart=e=>{dragName=full;e.dataTransfer.setData('text/plain',full)};r.ondragend=()=>dragName=null}if(dir)target(r,()=>full);rows.append(r)};
  for(const [d,s] of [...dirs].sort()){const full=pre+d;row('📁',act(d,()=>go(full),'name'),s?human(s):'empty',mvrm(full),full,true)}
  for(const f of fs.sort((a,b)=>b.data-a.data||(a.data?a.name.localeCompare(b.name):a.index-b.index))){
-  if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
+  if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size)+(f.stored<f.size*.9?` (${human(f.stored)} on disc)`:''),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
   else row('🎵',el('span',{className:'name dim',textContent:f.title||'(untitled track)'}),'music',[act('Delete',async()=>{if(await ask(`Delete the music track “${f.title}”? This can’t be undone.`,'Delete'))post('rmTrack',{index:f.index,title:f.title})},'danger')])}
  if(!rows.children.length)rows.append(el('div',{className:'empty',textContent:'Nothing here yet. Drop files here to write them to the disc.'}))}
 function renderJobs(){const js=S.jobs.filter(j=>j.label!=='Reading the disc'||j.state==='failed');$('jobs').hidden=!js.length;$('joblist').replaceChildren(...js.slice().reverse().map(j=>{
   const r=el('div',{className:'row'},el('span',{className:'t',textContent:j.label}),el('span',{className:'small '+j.state,textContent:status(j)}));
+  if(j.retry)r.append(el('button',{className:'small',textContent:'Try again',onclick:async()=>{if(!j.clash||await ask(`${j.name} is already on the disc.`,'Replace it'))post('retry',{id:j.id,replace:!!j.clash})}}));
   if(j.state==='waiting')r.append(el('button',{className:'small',textContent:'Cancel',onclick:()=>post('cancel',{id:j.id})}));
   if(j.state==='running'&&j.total)r.append(progressBar(j));return r}));
  for(const j of S.jobs)if(j.download&&!fetched.has(j.download)){fetched.add(j.download);if(!first)saveFile(j.download)}first=false}
+function renderHold(){const h=S.hold,n=S.jobs.filter(j=>j.state==='waiting').length;$('hold').hidden=!h;if(!h)return;
+ $('holdText').textContent=h.otherDisc?`This looks like a different disc, so writing is paused with ${n} waiting. Put the first disc back and choose Refresh, or add the waiting files to this one.`:`Writing is paused, with ${n} waiting. It carries on by itself once the player is back.`;
+ $('holdWhy').textContent=h.otherDisc?'Files already on this disc will not be replaced.':h.message;$('holdGo').textContent=h.otherDisc?'Use this disc':'Try now'}
+$('holdGo').onclick=()=>post(S.hold?.otherDisc?'useDisc':'look');$('holdStop').onclick=()=>post('cancelChanges');
 let lastList='';
 const es=new EventSource('events?t='+encodeURIComponent(T));
-es.onmessage=e=>{S=JSON.parse(e.data);renderJobs();follow();const k=JSON.stringify([S.list,S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc')]);if(k!==lastList&&dragName===null){lastList=k;render()}};
+es.onmessage=e=>{S=JSON.parse(e.data);renderJobs();renderHold();follow();const k=JSON.stringify([S.list,S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc')]);if(k!==lastList&&dragName===null){lastList=k;render()}};
 es.onerror=()=>{$('device').textContent='The app has closed. Run “mdstore gui” to start it again.'};
 target($('files'),()=>cwd);document.ondragover=e=>e.preventDefault();document.ondrop=e=>e.preventDefault();
 $('refresh').onclick=()=>post('refresh');$('clear').onclick=()=>post('clear');$('add').onclick=()=>$('pick').click();$('addDir').onclick=()=>$('pickDir').click();

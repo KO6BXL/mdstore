@@ -15,4 +15,9 @@ head -c 170000000 /dev/urandom > huge; no "too big" $M put huge; rm huge
 ok "put for damage" $M put x.txt; python3 -c "
 import glob;f=glob.glob('$T/disc/*.bin')[0];open(f,'r+b').write(bytes(200000))"
 no "damage detected" $M verify
+ok "make names scarce" python3 -c "
+import json;p='$T/disc/toc.json';t=json.load(open(p));t['tracks']=[{**t['tracks'][0],'title':'n'*76+str(i)+'*4'} for i in range(21)];json.dump(t,open(p,'w'))"
+echo hi > "$(printf 'long%.0s' {1..15}).txt"
+no "no room for names" $M put long*.txt; no "no room, whole folder" $M put d/a.txt long*.txt
+ok "short name still fits" $M put x.txt; no "no room for a longer name" $M mv x.txt long*.txt; ok "names left are shown" bash -c "$M ls | grep -q '% of the space for names left'"
 cd /; rm -r "$T"; exit $F

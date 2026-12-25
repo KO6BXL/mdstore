@@ -3,6 +3,7 @@
 const fs = require('fs'), path = require('path');
 const { parseArgs } = require('util');
 const codec = require('./lib/codec.cjs');
+const { blocksIn, cells, NAME_CELLS } = require('./lib/device.cjs');
 
 const HELP = `mdstore - keep files on a MiniDisc
 
@@ -27,7 +28,8 @@ const { values: opt, positionals } = parseArgs({
         to: { type: 'string' }, name: { type: 'string' }, out: { type: 'string', short: 'o' }, expect: { type: 'string' }, port: { type: 'string' },
         verify: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, yes: { type: 'boolean' },
         json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, 'no-open': { type: 'boolean' }, 'no-verify': { type: 'boolean' },
-        'expect-disc': { type: 'string' }, relist: { type: 'boolean' },
+        // Used by the GUI and the mount, so not in the help.
+        'expect-disc': { type: 'string' }, relist: { type: 'boolean' }, compress: { type: 'boolean' },
     },
 });
 const [cmd, ...args] = positionals;
@@ -63,7 +65,12 @@ const checkCancel = () => { if (cancelled) throw new Error('Cancelled'); };
 
 // Identifies the disc by its contents, so queued changes are never applied to a different one.
 const signature = disc => codec.sha256(Buffer.from(JSON.stringify(disc.tracks.map(t => [t.title, t.seconds])))).slice(0, 16);
-const files = disc => disc.tracks.map(t => ({ ...t, ...(codec.parseTitle(t.title) || {}), data: !!codec.parseTitle(t.title) }));
+const usable = blocks => Math.floor(blocks * codec.PAYLOAD / 1.13); // file contents that fit, after error correction
+const files = disc => disc.tracks.map(t => {
+    const p = codec.parseTitle(t.title);
+    // stored: roughly what the contents take up on the disc, which is less than size for a compressed file.
+    return p ? { ...t, ...p, stored: Math.min(p.size, usable(blocksIn(t.seconds))), data: true } : { ...t, data: false };
+});
 
 function select(disc, names) {
     const all = files(disc), out = new Map();
@@ -96,13 +103,22 @@ async function readFile(dev, f, phase = 'Reading') {
     return r;
 }
 
+// Lets the GUI and the mount follow what is on the disc.
+function report(d) {
+    const r = { free: usable(Math.max(0, d.freeBlocks - RESERVE)), total: usable(d.totalBlocks), names: Math.max(0, d.freeCells) / NAME_CELLS, files: files(d) };
+    emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, ...r });
+    return r;
+}
+
+function checkNames(disc, need) {
+    if (need > disc.freeCells) throw new Error('The disc has no room for more file names, even if it has space for the files. Delete some files, use shorter names, or put many small files in a .zip');
+}
+
 const commands = {
     async ls(dev) {
-        const d = await dev.list(), fl = files(d);
-        const free = Math.max(0, d.freeBlocks - RESERVE) * codec.PAYLOAD / 1.13, total = d.totalBlocks * codec.PAYLOAD / 1.13;
-        emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, free: Math.floor(free), total: Math.floor(total), files: fl });
+        const { free, total, names, files: fl } = report(await dev.list());
         for (const f of fl) say(f.data ? `${human(f.size).padStart(10)}  ${f.name}` : `${'music'.padStart(10)}  #${f.index + 1} ${f.title || '(untitled)'}`);
-        say(`${fl.length ? '' : 'Empty disc. '}About ${human(free)} free of ${human(total)}`);
+        say(`${fl.length ? '' : 'Empty disc. '}About ${human(free)} free of ${human(total)}, ${Math.floor(names * 100)}% of the space for names left`);
     },
     async put(dev) {
         if (!args.length) throw new Error('Nothing to write');
@@ -114,16 +130,18 @@ const commands = {
         const dup = names.find((n, i) => names.indexOf(n) !== i);
         if (dup) throw new Error(`Two files would have the same name on the disc: ${dup}`);
         let disc = await dev.list();
+        report(disc);
         if (!disc.writable) throw new Error('This disc is write-protected or not recordable');
         const taken = n => files(disc).filter(f => f.data && f.name === n);
         if (!opt.force) for (const n of names) if (taken(n).length) throw new Error(`Already on the disc: ${n} (use --force to replace it)`);
         if (disc.tracks.length + list.length > 254) throw new Error(`A MiniDisc holds at most 254 tracks. Put many small files in a .zip or .tar first.`);
         for (const [i, f] of list.entries()) {
             checkCancel();
-            const enc = codec.encode(fs.readFileSync(f.path), f);
+            const enc = codec.encode(fs.readFileSync(f.path), { ...f, compress: opt.compress });
             const need = enc.length / codec.BLOCK;
             if (need > disc.freeBlocks - RESERVE) throw new Error(`Not enough space for ${f.name}: needs ${human(need * codec.BLOCK)}, ${human(Math.max(0, disc.freeBlocks - RESERVE) * codec.BLOCK)} left`);
             const size = fs.statSync(f.path).size;
+            checkNames(disc, cells(codec.makeTitle(f.name, size)));
             writing = true;
             let index;
             try { index = await dev.write(codec.makeTitle(f.name, size), enc, progress('Writing', f.name)); } finally { writing = false; }
@@ -136,6 +154,7 @@ const commands = {
             if (taken(names[i]).length > 1) disc = await dev.list();
             say(`${opt.verify ? 'Wrote and checked' : 'Wrote'} ${f.name} (${human(size)})`);
             emit({ event: 'wrote', name: f.name });
+            report(disc);
         }
     },
     async get(dev) {
@@ -157,7 +176,7 @@ const commands = {
             }
             if (Number.isFinite(meta.mtime)) fs.utimesSync(dest, new Date(), new Date(meta.mtime));
             say(`Saved ${dest} (${human(content.length)})`);
-            emit({ event: 'saved', name, path: dest });
+            emit({ event: 'saved', name, path: dest, compressed: meta.enc !== 'raw' });
         }
     },
     async verify(dev) {
@@ -180,6 +199,7 @@ const commands = {
             if (!f.data) throw new Error('Only files can be renamed');
             if (files(disc).some(o => o.data && o.name === to)) throw new Error(`Already on the disc: ${to}`);
         }
+        checkNames(disc, moves.reduce((n, { f, to }) => n + cells(codec.makeTitle(to, f.size)) - cells(f.title), 0));
         for (const { f, to } of moves) await dev.rename(f.index, codec.makeTitle(to, f.size));
         say(`Moved ${args[0]} to ${dst}`);
     },
@@ -196,6 +216,12 @@ const commands = {
     },
 };
 const RESERVE = 64; // spare sectors: the recorder allocates in clusters of 32
+
+// Marks errors that come from the player, so the GUI knows that trying again may help.
+async function onPlayer(f) {
+    try { return await f(); } catch (e) { if (e?.code === 'refused') throw e; throw Object.assign(new Error(e?.message || String(e), { cause: e }), { code: 'player' }); }
+}
+const guarded = dev => new Proxy(dev, { get: (d, k) => (typeof d[k] === 'function' ? (...a) => onPlayer(() => d[k](...a)) : d[k]) });
 
 // While mounted, the filesystem owns the disc.
 const lockFile = () => path.join(process.env.MDSTORE_FAKE || process.env.XDG_RUNTIME_DIR || require('os').tmpdir(), 'mdstore-mount.json');
@@ -217,7 +243,7 @@ function filesystem() {
     if (!Object.hasOwn(commands, cmd)) throw new Error(`Unknown command: ${cmd}\n\n${HELP}`);
     const m = !process.env.MDSTORE_MOUNT && mounted();
     if (m) throw new Error(`The disc is mounted at ${m.mountpoint}. Use the files there, or run: mdstore umount`);
-    const dev = await require('./lib/device.cjs').open();
+    const dev = guarded(await onPlayer(() => require('./lib/device.cjs').open()));
     if (opt['expect-disc'] && signature(await dev.list()) !== opt['expect-disc']) throw Object.assign(new Error('A different disc is in the player'), { code: 'disc-changed' });
     await commands[cmd](dev);
     if (opt.relist) await commands.ls(dev);

@@ -6,7 +6,11 @@ for (const n of [0, 1, 2095, 2096, 2097, 100000, 1500000]) test(`round trip ${n}
     assert(r.content.equals(d)); assert.equal(r.repaired, 0); assert.equal(r.meta.name, 'a/b.bin');
 });
 test('block count is even', () => { for (let i = 0; i < 6; i++) assert.equal(c.encode(rnd(i * 2096), { name: 'x' }).length / c.BLOCK % 2, 0); });
-test('compresses text', () => { const d = Buffer.from('hello '.repeat(50000)); const e = c.encode(d, { name: 'x' }); assert(e.length < 40000); assert(c.decode(e).content.equals(d)); });
+test('compresses text', () => { const d = Buffer.from('hello '.repeat(50000)); const e = c.encode(d, { name: 'x', compress: true }); assert(e.length < 40000); assert(c.decode(e).content.equals(d)); });
+test('compresses only when asked, and only if it helps', () => {
+    assert.equal(c.decode(c.encode(Buffer.from('hello '.repeat(50000)), { name: 'x' })).meta.enc, 'raw');
+    assert.equal(c.decode(c.encode(rnd(50000), { name: 'x', compress: true })).meta.enc, 'raw');
+});
 test('repairs a burst, including the first header', () => {
     const d = rnd(1 << 20), e = c.encode(d, { name: 'x' }); e.fill(0x55, 0, 50 * c.BLOCK);
     const r = c.decode(e); assert(r.content.equals(d)); assert.equal(r.repaired, 49);
