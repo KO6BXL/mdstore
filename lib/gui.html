@@ -42,13 +42,14 @@ dialog div{display:flex;gap:8px;justify-content:flex-end}
 <div><button id="refresh">Refresh</button> <button id="format" class="danger">Erase disc…</button></div></header>
 <div id="space"><div class="bar"><i id="used" style="width:0"></i></div><div class="dim small" id="free">&nbsp;</div></div>
 <div id="tools"><button class="primary" id="add">Add files…</button><button id="addDir">Add folder…</button><button id="mkdir">New folder…</button>
+<label title="Stores each folder, or a set of files, as one track with one name, so many small files fit on a disc. You can still open the files in it one by one, but not change them."><input type="checkbox" id="bundle"> Bundle</label>
 <label title="Files take less space on the disc and open as usual, here and when mounted. Files that would not shrink, such as photos and zips, are stored as they are."><input type="checkbox" id="compress" checked> Compress</label>
 <label title="Reads each file back after writing. Takes longer."><input type="checkbox" id="verify" checked> Check after writing</label></div>
 <div class="card" id="hold" role="status" hidden><p id="holdText"></p><p id="holdWhy" class="dim small"></p><button id="holdGo" class="primary"></button> <button id="holdStop">Cancel what is waiting</button></div>
 <div class="card" id="files"><nav id="crumbs" aria-label="Folder"></nav><div id="rows"></div></div>
 <section id="jobs" hidden><h2>Activity <button id="clear" class="small">Clear finished</button></h2><div class="card" id="joblist" aria-live="polite"></div></section>
 <input type="file" id="pick" multiple hidden><input type="file" id="pickDir" webkitdirectory hidden>
-<dialog id="dlg"><form method="dialog"><p id="dlgText"></p><input id="dlgInput"><div><button value="no" formnovalidate>Cancel</button><button value="alt" id="dlgAlt" formnovalidate></button><button value="yes" class="primary" id="dlgOk"></button></div></form></dialog>
+<dialog id="dlg"><form method="dialog"><p id="dlgText"></p><input id="dlgInput"><div><button type="button" id="dlgNo">Cancel</button><button type="button" id="dlgAlt"></button><button value="yes" class="primary" id="dlgOk"></button></div></form></dialog>
 <dialog id="pv" aria-labelledby="pvName"><div id="pvHead"><h2 id="pvName"></h2><button id="pvSave">Save</button><button id="pvClose">Close</button></div><div id="pvBody" tabindex="0"></div></dialog>
 </main><script>
 const T=new URLSearchParams(location.search).get('t'),$=id=>document.getElementById(id);
@@ -60,22 +61,47 @@ async function post(p,body={}){const r=await fetch(p,{method:'POST',headers:{'X-
 // Gives true or the text typed, null when cancelled, or 'alt' for the optional middle button.
 function ask(text,ok,value,alt){const d=$('dlg'),i=$('dlgInput');$('dlgText').textContent=text;$('dlgOk').textContent=ok;i.hidden=value===undefined;$('dlgAlt').hidden=!alt;$('dlgAlt').textContent=alt||'';i.value=value??'';d.returnValue='no';if(!d.open)d.showModal();if(!i.hidden)i.select();
  return new Promise(r=>d.onclose=()=>r(d.returnValue==='yes'?(value===undefined?true:i.value.trim()):d.returnValue==='alt'?'alt':null))}
+// Not submit buttons, so that Enter in the text field means OK.
+$('dlgNo').onclick=()=>$('dlg').close('no');$('dlgAlt').onclick=()=>$('dlg').close('alt');
 const join=(a,b)=>a?a+'/'+b:b, base=p=>p.split('/').pop();
-function go(p){cwd=p;render()}
+function go(p){cwd=p;const b=bundleAt(p);if(b&&!b.entries)openBundle(b.name);render()}
+// A bundle is one track that holds a folder. It opens like a folder, but can only be changed as a whole.
+const bundleAt=p=>p?S.list?.files.find(f=>f.bundle&&(p===f.name||p.startsWith(f.name+'/'))):undefined;
+let opening=null; // a bundle whose contents are not known yet, as it was written on another computer
+async function openBundle(name){const o=opening={name};const r=await post('preview',{name}).catch(()=>null);if(opening!==o)return;if(r)o.job=r.job;else opening=null;render()}
+const openingJob=()=>opening?.job&&(S.jobs.find(j=>j.id===opening.job.id)||opening.job);
+let wanted=[]; // files to save once their bundle has been read
+async function saveEntry(name,entry){const r=await post('preview',{name});if(r){wanted.push({job:r.job,entry});saveWanted()}}
+function saveWanted(){wanted=wanted.filter(w=>{const j=S.jobs.find(j=>j.id===w.job.id);if(!j&&w.seen&&w.job.state!=='done')return false;if(j){w.job=j;w.seen=true}if(w.job.state==='done')saveFile(w.job.preview,w.entry);return!['done','failed'].includes(w.job.state)})}
 // Dropping one of our own rows moves it; dropping desktop files adds them.
 function target(e,dir){e.ondragover=v=>{v.preventDefault();v.stopPropagation();e.classList.add('drop')};e.ondragleave=()=>e.classList.remove('drop');
- e.ondrop=async v=>{v.preventDefault();v.stopPropagation();e.classList.remove('drop');const to=dir();
+ e.ondrop=async v=>{v.preventDefault();v.stopPropagation();e.classList.remove('drop');const to=dir(),b=bundleAt(to);
+  if(b){dragName=null;return ask(`${b.name} is a bundle, so nothing can be added to it.`,'OK')}
   if(dragName!==null){const n=dragName;dragName=null;const dst=join(to,base(n));if(dst!==n&&!(to+'/').startsWith(n+'/'))post('mv',{from:n,to:dst});return}
   const items=[...v.dataTransfer.items].map(i=>i.webkitGetAsEntry?.()).filter(Boolean),out=[];for(const i of items)await walk(i,'',out);upload(out,to)}}
 async function walk(en,pre,out){if(en.isFile)out.push({file:await new Promise((a,b)=>en.file(a,b)),rel:pre+en.name});else{const r=en.createReader();for(;;){const b=await new Promise((a,c)=>r.readEntries(a,c));if(!b.length)break;for(const x of b)await walk(x,pre+en.name+'/',out)}}}
 async function upload(items,to){if(!items.length)return;
+ if($('bundle').checked){const sets=new Map(),loose=[],put=(n,x)=>sets.has(n)?sets.get(n).push(x):sets.set(n,[x]);
+  for(const i of items){const k=i.rel.indexOf('/');if(k>0)put(i.rel.slice(0,k),{file:i.file,rel:i.rel.slice(k+1)});else loose.push(i)}
+  items=loose;if(loose.length>1){const n=await ask(`Name for the bundle of these ${loose.length} files`,'Bundle','New bundle');if(!n)return;loose.forEach(x=>put(n,x));items=[]}
+  for(const [n,files] of sets)await uploadBundle(files,join(to,n));
+  if(!items.length)return}
  const r=await post('clashes',{names:items.map(i=>join(to,i.rel))});if(!r)return;
  const have=new Set(r.names),clash=items.filter(i=>have.has(join(to,i.rel))),rest=items.length-clash.length;let force=0;
  if(clash.length){const a=await ask(`${clash.length===1?clash[0].rel+' is':(rest?`${clash.length} of ${items.length}`:`All ${clash.length}`)+' files are'} already on the disc.${rest?` Skip ${clash.length===1?'it':'them'} to add only the other${rest===1?'':' '+rest}.`:''}`,'Replace',undefined,rest?'Skip':'');
   if(!a)return;if(a==='alt')items=items.filter(i=>!clash.includes(i));else force=1}
  for(const {file,rel} of items){const q=new URLSearchParams({name:join(to,rel),mtime:file.lastModified,verify:$('verify').checked?1:0,compress:$('compress').checked?1:0,force});
   try{const r=await fetch('upload?'+q,{method:'POST',headers:{'X-Token':T},body:file});if(!r.ok)await ask(rel+': '+((await r.json()).error||'could not be added'),'OK')}catch{await ask(rel+' could not be added.','OK')}}}
-const fileUrl=id=>`download?id=${id}&t=${encodeURIComponent(T)}`,saveFile=id=>el('a',{href:fileUrl(id),download:''}).click();
+async function uploadBundle(files,name){let force=false;
+ for(;;){const r=await post('clashes',{names:[name]});if(!r)return;
+  if(r.folders.length){name=await ask(`There already is a folder named ${name} on the disc. Name for the bundle`,'Bundle',name+' bundle');if(!name)return;continue}
+  if(r.names.length){if(!await ask(`${name} is already on the disc.`,'Replace'))return;force=true}break}
+ const b=await post('bundle',{name});if(!b)return;
+ for(const {file,rel} of files){let why='could not be added';
+  try{const r=await fetch('upload?'+new URLSearchParams({name:rel,mtime:file.lastModified,...b}),{method:'POST',headers:{'X-Token':T},body:file});if(r.ok)continue;why=(await r.json()).error||why}catch{}
+  await post('bundleDrop',b).catch(()=>{});return ask(`${name} was not written, because of ${rel}: ${why}`,'OK')}
+ await post('bundleDone',{...b,force,compress:$('compress').checked,verify:$('verify').checked})}
+const fileUrl=(id,entry)=>`download?id=${id}${entry?'&entry='+encodeURIComponent(entry):''}&t=${encodeURIComponent(T)}`,saveFile=(id,entry)=>el('a',{href:fileUrl(id,entry),download:''}).click();
 const status=j=>j.state==='running'?(j.total?`${j.phase} ${Math.floor(100*j.done/j.total)}%${j.eta?' · '+time(j.eta):''}`:'Working…'):j.state==='failed'?j.message||'Stopped':j.state==='done'?(j.note||'Done'):'Waiting';
 const progressBar=j=>el('div',{className:'bar'},Object.assign(el('i'),{style:`width:${100*j.done/j.total}%`}));
 // Preview. The types are fixed here, so a file from the disc never runs as a page: HTML is shown as text, SVG as an image.
@@ -85,14 +111,14 @@ const MIME=new Map(Object.entries({png:'image/png',apng:'image/apng',jpg:'image/
 const OPAQUE=/\.(zip|gz|tgz|bz2|xz|zst|7z|rar|tar|jar|iso|img|bin|exe|dll|so|o|a|deb|rpm|apk|dmg|docx?|xlsx?|pptx?|od[tsp]|epub|sqlite|db|psd|heic|tiff?|ttf|otf|woff2?|pyc|class|wasm)$/i;
 const TEXT_MAX=5e5;let pv=null;
 const pvShow=(...kids)=>$('pvBody').replaceChildren(...kids),pvNote=t=>pvShow(el('div',{className:'empty',textContent:t}));
-async function preview(name){const p=pv={name};$('pvName').textContent=base(name);$('pvSave').disabled=true;pvNote('Waiting');$('pv').showModal();
+async function preview(name,entry){const p=pv={name:entry||name,entry};$('pvName').textContent=base(p.name);$('pvSave').disabled=true;pvNote('Waiting');$('pv').showModal();
  try{const r=await post('preview',{name});if(pv!==p)return;if(!r)return $('pv').close();p.job=r.job;follow()}catch{if(pv===p)pvNote('The app has closed.')}}
 function follow(){const p=pv;if(!p?.job||p.ended)return;const j=S.jobs.find(j=>j.id===p.job.id);
  if(j){p.job=j;p.seen=true}else if(p.seen){p.ended=true;return pvNote('Cancelled')}
  const {state,total}=p.job;if(state==='done'){p.ended=true;return load(p)}
  pvNote(status(p.job));if(state==='failed')p.ended=true;else if(total)$('pvBody').append(progressBar(p.job))}
 async function load(p){const unable=()=>{if(pv===p)pvNote('This file can’t be shown here. Save it to open it in another program.')};
- try{const r=await fetch(fileUrl(p.job.preview));if(!r.ok)throw new Error();const blob=await r.blob();if(pv!==p)return;$('pvSave').disabled=false;
+ try{const r=await fetch(fileUrl(p.job.preview,p.entry));if(!r.ok)throw new Error();const blob=await r.blob();if(pv!==p)return;$('pvSave').disabled=false;
   const type=MIME.get(p.name.split('.').pop().toLowerCase()),kind=type?.split('/')[0];
   if(type){if(kind==='application'&&!navigator.pdfViewerEnabled)return unable();
    const src=p.url=URL.createObjectURL(blob.slice(0,blob.size,type));
@@ -103,27 +129,31 @@ async function load(p){const unable=()=>{if(pv===p)pvNote('This file can’t be 
   let text;try{text=new TextDecoder(wide||'utf-8',{fatal:true}).decode(b,{stream:true})}catch{text=new TextDecoder(wide||'windows-1252').decode(b)}
   pvShow(el('pre',{textContent:text}));if(blob.size>TEXT_MAX)$('pvBody').prepend(el('p',{className:'dim small',textContent:`Showing the first ${human(TEXT_MAX)} of ${human(blob.size)}. Save the file to see the rest.`}))
  }catch{if(pv===p)pvNote('The file could not be loaded.')}}
-$('pvClose').onclick=()=>$('pv').close();$('pvSave').onclick=()=>saveFile(pv.job.preview);
+$('pvClose').onclick=()=>$('pv').close();$('pvSave').onclick=()=>saveFile(pv.job.preview,pv.entry);
 // A read that has started is left to finish, so opening the preview again is quick.
-$('pv').onclose=()=>{const p=pv;pv=null;pvShow();if(p?.url)URL.revokeObjectURL(p.url);if(p?.job?.state==='waiting')post('cancel',{id:p.job.id})};
+$('pv').onclose=()=>{const p=pv;pv=null;pvShow();if(p?.url)URL.revokeObjectURL(p.url);if(p?.job?.state==='waiting'&&!wanted.some(w=>w.job.id===p.job.id))post('cancel',{id:p.job.id})};
 function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc');
  $('device').textContent=L?L.device+(L.title?' · '+L.title:'')+(L.writable?'':' · write-protected'):busyList?'Reading the disc…':'No disc loaded';
  $('used').style.width=L?Math.min(100,100*(1-L.free/L.total))+'%':0;$('free').textContent=L?`About ${human(L.free)} free of ${human(L.total)} · ${Math.floor(100*L.names)}% of the space for names left`:'\u00a0';$('free').classList.toggle('failed',!!L&&L.names<.05);
- for(const b of ['add','addDir','mkdir','format'])$(b).disabled=!L||!L.writable;
+ const B=bundleAt(cwd);for(const b of ['add','addDir','mkdir','format'])$(b).disabled=!L||!L.writable||!!B&&b!=='format';
  const c=$('crumbs');c.replaceChildren();['',...cwd.split('/').filter(Boolean)].reduce((p,x,i)=>{const full=i?join(p,x):'';if(i)c.append('/');const b=el('button',{textContent:i?x:'Disc',onclick:()=>go(full)});target(b,()=>full);c.append(b);return full},'');
  const rows=$('rows');rows.replaceChildren();
  if(!L){rows.append(el('div',{className:'empty',textContent:busyList?'Reading the disc…':'Plug in the player with a disc, then choose Refresh.'}));return}
+ if(B&&!B.entries){const j=opening?.name===B.name&&openingJob();rows.append(el('div',{className:'empty',textContent:j?'Reading what is in this bundle: '+status(j):'The contents of this bundle are not known yet.'}));
+  if(j?.total)rows.append(progressBar(j));if(!j||j.state==='failed')rows.append(el('div',{className:'empty'},el('button',{textContent:'Read it from the disc',onclick:()=>openBundle(B.name)})));return}
  const pre=cwd?cwd+'/':'',dirs=new Map(),fs=[];
- for(const f of L.files){if(!f.data){if(!cwd)fs.push(f);continue}if(!f.name.startsWith(pre))continue;const r=f.name.slice(pre.length),k=r.indexOf('/');if(k<0)fs.push(f);else{const d=r.slice(0,k);dirs.set(d,(dirs.get(d)||0)+f.size)}}
+ for(const f of B?B.entries.map(e=>({name:B.name+'/'+e.name,size:e.size,data:true,entry:e.name})):L.files){if(!f.data){if(!cwd)fs.push(f);continue}if(!f.name.startsWith(pre))continue;const r=f.name.slice(pre.length),k=r.indexOf('/');if(k<0)fs.push(f);else{const d=r.slice(0,k);dirs.set(d,(dirs.get(d)||0)+f.size)}}
  for(const m of made)if(m.startsWith(pre)){const d=m.slice(pre.length).split('/')[0];if(d&&!dirs.has(d))dirs.set(d,0)}
  const act=(t,f,k='')=>el('button',{textContent:t,onclick:f,className:k});
  const mvrm=full=>[act('Rename',async()=>{const n=await ask('New name','Rename',base(full));if(n&&n!==base(full)){const to=join(full.split('/').slice(0,-1).join('/'),n);if(made.delete(full))made.add(to);if(L.files.some(f=>f.data&&(f.name===full||f.name.startsWith(full+'/'))))post('mv',{from:full,to});else render()}}),
   act('Delete',async()=>{const any=L.files.some(f=>f.data&&(f.name===full||f.name.startsWith(full+'/')));if(!any){made.delete(full);return render()}if(await ask(`Delete ${full} from the disc? This can’t be undone.`,'Delete')){made.delete(full);post('rm',{name:full})}},'danger')];
  const row=(icon,nm,size,acts,full,dir)=>{const r=el('div',{className:'row'},el('span',{textContent:icon,ariaHidden:true}),nm,el('span',{className:'size dim small',textContent:size}),el('span',{className:'acts'},...acts));
   if(full){r.draggable=true;r.ondragstart=e=>{dragName=full;e.dataTransfer.setData('text/plain',full)};r.ondragend=()=>dragName=null}if(dir)target(r,()=>full);rows.append(r)};
- for(const [d,s] of [...dirs].sort()){const full=pre+d;row('📁',act(d,()=>go(full),'name'),s?human(s):'empty',mvrm(full),full,true)}
+ for(const [d,s] of [...dirs].sort()){const full=pre+d;row('📁',act(d,()=>go(full),'name'),s||B?human(s):'empty',B?[]:mvrm(full),B?null:full,!B)}
  for(const f of fs.sort((a,b)=>b.data-a.data||(a.data?a.name.localeCompare(b.name):a.index-b.index))){
-  if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size)+(f.stored<f.size*.9?` (${human(f.stored)} on disc)`:''),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
+  if(f.entry)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?saveEntry(B.name,f.entry):preview(B.name,f.entry),'name'),human(f.size),[act('Save',()=>saveEntry(B.name,f.entry))]);
+  else if(f.bundle)row('📦',act(base(f.name),()=>go(f.name),'name'),human(f.size)+(f.entries?` · ${f.entries.length} file${f.entries.length===1?'':'s'}`:''),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
+  else if(f.data)row('📄',act(base(f.name),()=>OPAQUE.test(f.name)?post('get',{name:f.name}):preview(f.name),'name'),human(f.size)+(f.stored<f.size*.9?` (${human(f.stored)} on disc)`:''),[act('Save',()=>post('get',{name:f.name})),act('Check',()=>post('verify',{name:f.name})),...mvrm(f.name)],f.name);
   else row('🎵',el('span',{className:'name dim',textContent:f.title||'(untitled track)'}),'music',[act('Delete',async()=>{if(await ask(`Delete the music track “${f.title}”? This can’t be undone.`,'Delete'))post('rmTrack',{index:f.index,title:f.title})},'danger')])}
  if(!rows.children.length)rows.append(el('div',{className:'empty',textContent:'Nothing here yet. Drop files here to write them to the disc.'}))}
 function renderJobs(){const js=S.jobs.filter(j=>j.label!=='Reading the disc'||j.state==='failed');$('jobs').hidden=!js.length;$('joblist').replaceChildren(...js.slice().reverse().map(j=>{
@@ -138,7 +168,7 @@ function renderHold(){const h=S.hold,n=S.jobs.filter(j=>j.state==='waiting').len
 $('holdGo').onclick=()=>post(S.hold?.otherDisc?'useDisc':'look');$('holdStop').onclick=()=>post('cancelChanges');
 let lastList='';
 const es=new EventSource('events?t='+encodeURIComponent(T));
-es.onmessage=e=>{S=JSON.parse(e.data);renderJobs();renderHold();follow();const k=JSON.stringify([S.list,S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc')]);if(k!==lastList&&dragName===null){lastList=k;render()}};
+es.onmessage=e=>{S=JSON.parse(e.data);renderJobs();renderHold();follow();saveWanted();const o=openingJob(),k=JSON.stringify([S.list,o&&status(o),S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc')]);if(k!==lastList&&dragName===null){lastList=k;render()}};
 es.onerror=()=>{$('device').textContent='The app has closed. Run “mdstore gui” to start it again.'};
 target($('files'),()=>cwd);document.ondragover=e=>e.preventDefault();document.ondrop=e=>e.preventDefault();
 $('refresh').onclick=()=>post('refresh');$('clear').onclick=()=>post('clear');$('add').onclick=()=>$('pick').click();$('addDir').onclick=()=>$('pickDir').click();

@@ -8,7 +8,7 @@
     "mdstore": "mdstore.cjs"
   },
   "scripts": {
-    "test": "node --test test/codec.test.cjs test/device.test.cjs test/gui.test.cjs",
+    "test": "node --test test/codec.test.cjs test/zip.test.cjs test/device.test.cjs test/gui.test.cjs",
     "test:cli": "bash test/cli.test.sh",
     "test:mount": "python3 test/fs_test.py"
   },

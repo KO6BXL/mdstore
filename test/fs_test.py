@@ -75,6 +75,26 @@ def compressed(e):
     e.mount(); assert e.tree() == {'a': big + b'more', 'new': line * 100_000}; w(m + '/a', line * 100_000)
     e.umount(); assert stored()['a'] > 1.4e6
 
+def bundles(e):
+    m, src = e.m, e.root + '/src'; os.makedirs(src + '/sub/deep'); image = open(os.path.dirname(os.path.abspath(__file__)) + '/fixtures/blue-marble.jpg', 'rb').read()
+    w(src + '/blue-marble.jpg', image); w(src + '/sub/é.txt', b'hello ' * 5000); w(src + '/sub/deep/empty', b''); os.utime(src + '/blue-marble.jpg', (1e9, 1e9))
+    want = {'blue-marble.jpg': image, 'sub/é.txt': b'hello ' * 5000, 'sub/deep/empty': b''}; tree = lambda *a: {os.path.join(*a, k): v for k, v in want.items()}
+    e.md('put', '--bundle', '--compress', '--name=pics', src); w(e.root + '/x', b'X'); e.md('put', e.root + '/x')
+    os.unlink(e.disc + '/bundles.json')      # as if written on another computer: read when first opened
+    e.mount(); assert sorted(os.listdir(m)) == ['pics', 'x'] and 'get' not in e.log(); assert e.tree() == {**tree('pics'), 'x': b'X'}
+    assert e.log().count('get /pics ok') == 1 and os.stat(m + '/pics/blue-marble.jpg').st_mtime == 1e9
+    f = m + '/pics/blue-marble.jpg'          # read-only inside, and nothing gets lost trying
+    for bad in (lambda: w(f, b''), lambda: open(f, 'ab'), lambda: w(m + '/pics/new', b''), lambda: os.remove(f), lambda: os.rename(f, m + '/out'), lambda: os.rename(m + '/x', m + '/pics/x'),
+                lambda: os.truncate(f, 0), lambda: os.mkdir(m + '/pics/d'), lambda: os.rmdir(m + '/pics/sub/deep'), lambda: os.rename(m + '/pics/sub', m + '/sub')): raises(errno.EROFS, bad)
+    raises(errno.ENOTEMPTY, lambda: os.rmdir(m + '/pics')); raises(errno.ENOENT, lambda: open(m + '/pics/nope'))
+    raises(errno.EISDIR, lambda: os.rename(m + '/x', m + '/pics')); os.mkdir(m + '/d'); os.rename(m + '/pics', m + '/d/pictures')   # but it can be moved
+    held = open(m + '/d/pictures/sub/é.txt', 'rb'); os.rename(m + '/d', m + '/new'); assert held.read() == want['sub/é.txt']; held.close()
+    os.mkdir(m + '/pics'); w(m + '/pics/own', b'O'); assert e.tree() == {**tree('new/pictures'), 'x': b'X', 'pics/own': b'O'}
+    e.umount(); assert 'internal error' not in e.log(), e.log()
+    e.mount(); assert e.log().count('get') == 0; assert len(os.listdir(m + '/new/pictures')) == 2 and 'get' not in e.log()     # its list is known now
+    assert e.tree() == {**tree('new/pictures'), 'x': b'X', 'pics/own': b'O'}; e.umount()
+    e.md('rm', 'new/pictures'); e.mount(); assert set(e.tree()) == {'x', 'pics/own'}; e.umount()
+
 def full(e):
     e.mount(); m = e.m
     def fill():
@@ -147,6 +167,6 @@ def run(f):
     except BaseException as x:
         import traceback; return f'FAIL {f.__name__} seed={getattr(e, "seed", "")}\n{traceback.format_exc()}\n{e.log()[-2500:]}'
     finally: e.close()
-cases = [f for f in [chaos_flaky, chaos, basics, editors, compressed, full, swapped, killed, stalled] if not sys.argv[1:] or f.__name__ in sys.argv[1:]]
+cases = [f for f in [chaos_flaky, chaos, basics, editors, compressed, bundles, full, swapped, killed, stalled] if not sys.argv[1:] or f.__name__ in sys.argv[1:]]
 with ThreadPoolExecutor(3) as p: out = list(p.map(run, cases))
 print('\n'.join(out)); sys.exit(any(o.startswith('FAIL') for o in out))

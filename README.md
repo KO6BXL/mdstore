@@ -53,6 +53,16 @@ photos and zips, are stored as they are. `put` and the mounted folder never comp
 In the file browser, click a file name to preview text, images, audio, video and PDFs without saving them. The whole file is
 read from the disc first, then kept until the disc changes or you choose Refresh. Archives and Office files are saved instead.
 
+Tick **Bundle** before adding a folder to store it as one track with one name. That is the way to fit many small files on a
+disc. A bundle (📦) opens like a folder, and you can view or save the files in it one by one. With **Compress** ticked, each file in it
+is compressed. If you add several loose files, you are asked for a name for their bundle.
+
+- A bundle can be renamed, moved, deleted or replaced, but the files in it can't be changed one by one.
+- Opening a file in a bundle reads the whole bundle from the disc first, then keeps it until the disc changes. Smaller bundles open faster.
+- If a bundle was written on another computer, it is also read once to list what is in it. After that the list is kept in
+  `~/.cache/mdstore/bundles.json`.
+- `mdstore get pics` saves a bundle as a folder, and `mdstore get pics/one.jpg` saves one file from it.
+
 When you add files that are already on the disc, choose **Skip** to add only the missing ones, or **Replace**.
 
 If the player goes away while files are being written, the rest wait, and writing carries on once the player is back with the same
@@ -70,6 +80,8 @@ leave an untitled track, which you can delete from the list. mdstore leaves it a
   stores the new one uncompressed. `fsync` only reaches the cache.
 - `mdstore umount` refuses to unmount if writing fails. A plain `fusermount3 -u` returns at once and keeps writing in the background.
 - Files that never reached the disc are saved to `~/mdstore-unsaved-<time>`, or recovered there by the next mount after a crash.
+- Bundles appear as folders and are read-only inside: copy files out, or rename the whole bundle. To delete one, unmount and use
+  `mdstore rm` or the file browser. Programs that look into every folder make the player read bundles whose contents are not known yet.
 - Every change first checks that the same disc is in the player.
 - Not kept: empty folders, permissions, links, and modification times changed without changing the contents. Music tracks are not shown.
 - The other mdstore commands and the GUI refuse to run while mounted.
@@ -78,7 +90,7 @@ leave an untitled track, which you can delete from the list. mdstore leaves it a
 ## Limits
 - About 140 MB per 80-minute disc, 254 files, no editing in place.
 - All file names share about 1,700 characters, folder names included. With names of 30 characters that is about 50 files, however small.
-  `ls` and the file browser show how much is left. Use short names, or zip large numbers of small files.
+  `ls` and the file browser show how much is left. Use short names, or bundle large numbers of small files.
 - Compressed files can hold more than that, but how much more depends on their contents.
 - Accents are simplified in listings. The original name is restored on `get`, unless the file was moved or renamed.
 
@@ -113,6 +125,8 @@ One file is one LP2 track titled `<name>*<size in base 36>`. The track is a seri
 Order: header, data, header, parity, header (repeated if needed to make the count even).
 The header is zero-padded JSON: `name, size, mtime, sha256` (of the original), `enc` (`raw` or `gzip`), `stored` (encoded size),
 `blocks`, `groups`, `parity` (rows per group).
+
+A bundle is a file whose name ends with `/`, both in the header and in the title (`pics/*5k2`). Its contents are an ordinary ZIP archive.
 
 Recovery is Reed-Solomon erasure coding over GF(256), polynomial 0x11d. Data block `i` is in group `i % groups`, column
 `floor(i / groups)`. Parity block `p` is in group `p % groups`, row `floor(p / groups)`, and equals the sum of
