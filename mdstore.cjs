@@ -3,7 +3,7 @@
 const fs = require('fs'), path = require('path');
 const { parseArgs } = require('util');
 const codec = require('./lib/codec.cjs');
-const { blocksIn } = require('./lib/device.cjs');
+const { blocksIn, cells, NAME_CELLS } = require('./lib/device.cjs');
 
 const HELP = `mdstore - keep files on a MiniDisc
 
@@ -105,16 +105,20 @@ async function readFile(dev, f, phase = 'Reading') {
 
 // Lets the GUI and the mount follow what is on the disc.
 function report(d) {
-    const r = { free: usable(Math.max(0, d.freeBlocks - RESERVE)), total: usable(d.totalBlocks), files: files(d) };
+    const r = { free: usable(Math.max(0, d.freeBlocks - RESERVE)), total: usable(d.totalBlocks), names: Math.max(0, d.freeCells) / NAME_CELLS, files: files(d) };
     emit({ event: 'list', signature: signature(d), device: d.device, title: d.title, writable: d.writable, ...r });
     return r;
 }
 
+function checkNames(disc, need) {
+    if (need > disc.freeCells) throw new Error('The disc has no room for more file names, even if it has space for the files. Delete some files, use shorter names, or put many small files in a .zip');
+}
+
 const commands = {
     async ls(dev) {
-        const { free, total, files: fl } = report(await dev.list());
+        const { free, total, names, files: fl } = report(await dev.list());
         for (const f of fl) say(f.data ? `${human(f.size).padStart(10)}  ${f.name}` : `${'music'.padStart(10)}  #${f.index + 1} ${f.title || '(untitled)'}`);
-        say(`${fl.length ? '' : 'Empty disc. '}About ${human(free)} free of ${human(total)}`);
+        say(`${fl.length ? '' : 'Empty disc. '}About ${human(free)} free of ${human(total)}, ${Math.floor(names * 100)}% of the space for names left`);
     },
     async put(dev) {
         if (!args.length) throw new Error('Nothing to write');
@@ -137,6 +141,7 @@ const commands = {
             const need = enc.length / codec.BLOCK;
             if (need > disc.freeBlocks - RESERVE) throw new Error(`Not enough space for ${f.name}: needs ${human(need * codec.BLOCK)}, ${human(Math.max(0, disc.freeBlocks - RESERVE) * codec.BLOCK)} left`);
             const size = fs.statSync(f.path).size;
+            checkNames(disc, cells(codec.makeTitle(f.name, size)));
             writing = true;
             let index;
             try { index = await dev.write(codec.makeTitle(f.name, size), enc, progress('Writing', f.name)); } finally { writing = false; }
@@ -194,6 +199,7 @@ const commands = {
             if (!f.data) throw new Error('Only files can be renamed');
             if (files(disc).some(o => o.data && o.name === to)) throw new Error(`Already on the disc: ${to}`);
         }
+        checkNames(disc, moves.reduce((n, { f, to }) => n + cells(codec.makeTitle(to, f.size)) - cells(f.title), 0));
         for (const { f, to } of moves) await dev.rename(f.index, codec.makeTitle(to, f.size));
         say(`Moved ${args[0]} to ${dst}`);
     },
@@ -213,7 +219,7 @@ const RESERVE = 64; // spare sectors: the recorder allocates in clusters of 32
 
 // Marks errors that come from the player, so the GUI knows that trying again may help.
 async function onPlayer(f) {
-    try { return await f(); } catch (e) { throw Object.assign(new Error(e?.message || String(e), { cause: e }), { code: 'player' }); }
+    try { return await f(); } catch (e) { if (e?.code === 'refused') throw e; throw Object.assign(new Error(e?.message || String(e), { cause: e }), { code: 'player' }); }
 }
 const guarded = dev => new Proxy(dev, { get: (d, k) => (typeof d[k] === 'function' ? (...a) => onPlayer(() => d[k](...a)) : d[k]) });
 

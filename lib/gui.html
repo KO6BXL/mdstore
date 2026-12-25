@@ -25,7 +25,7 @@ button.danger{color:var(--bad)}:focus-visible{outline:2px solid var(--accent);ou
 #hold{padding:14px;margin-bottom:12px;border-color:var(--accent)}#hold p{margin:0 0 10px;overflow-wrap:anywhere}
 .empty{padding:44px 16px;text-align:center;color:var(--dim)}
 #jobs{margin-top:20px}#jobs .row{flex-wrap:wrap}#jobs .bar{flex-basis:100%}#jobs .t{flex:1;min-width:0;overflow-wrap:anywhere}
-.failed{color:var(--bad)}.done{color:var(--ok)}
+.failed,#free.failed{color:var(--bad)}.done{color:var(--ok)}
 h2{font-size:15px;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:20px;width:min(420px,calc(100vw - 32px))}dialog::backdrop{background:#0007}
 input[type=checkbox]{accent-color:var(--accent)}
@@ -108,7 +108,7 @@ $('pvClose').onclick=()=>$('pv').close();$('pvSave').onclick=()=>saveFile(pv.job
 $('pv').onclose=()=>{const p=pv;pv=null;pvShow();if(p?.url)URL.revokeObjectURL(p.url);if(p?.job?.state==='waiting')post('cancel',{id:p.job.id})};
 function render(){const L=S.list,busyList=S.jobs.some(j=>j.state==='running'&&j.label==='Reading the disc');
  $('device').textContent=L?L.device+(L.title?' · '+L.title:'')+(L.writable?'':' · write-protected'):busyList?'Reading the disc…':'No disc loaded';
- $('used').style.width=L?Math.min(100,100*(1-L.free/L.total))+'%':0;$('free').textContent=L?`About ${human(L.free)} free of ${human(L.total)}`:'\u00a0';
+ $('used').style.width=L?Math.min(100,100*(1-L.free/L.total))+'%':0;$('free').textContent=L?`About ${human(L.free)} free of ${human(L.total)} · ${Math.floor(100*L.names)}% of the space for names left`:'\u00a0';$('free').classList.toggle('failed',!!L&&L.names<.05);
  for(const b of ['add','addDir','mkdir','format'])$(b).disabled=!L||!L.writable;
  const c=$('crumbs');c.replaceChildren();['',...cwd.split('/').filter(Boolean)].reduce((p,x,i)=>{const full=i?join(p,x):'';if(i)c.append('/');const b=el('button',{textContent:i?x:'Disc',onclick:()=>go(full)});target(b,()=>full);c.append(b);return full},'');
  const rows=$('rows');rows.replaceChildren();

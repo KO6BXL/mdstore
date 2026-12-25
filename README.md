@@ -77,7 +77,8 @@ leave an untitled track, which you can delete from the list. mdstore leaves it a
 
 ## Limits
 - About 140 MB per 80-minute disc, 254 files, no editing in place.
-- Track titles share a small space, so many long names can fill it. Zip large numbers of small files.
+- All file names share about 1,700 characters, folder names included. With names of 30 characters that is about 50 files, however small.
+  `ls` and the file browser show how much is left. Use short names, or zip large numbers of small files.
 - Compressed files can hold more than that, but how much more depends on their contents.
 - Accents are simplified in listings. The original name is restored on `get`, unless the file was moved or renamed.
 

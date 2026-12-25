@@ -96,3 +96,12 @@ test('GUI server: writing resumes when the player comes back', { timeout: 60000 
     await upload('g', 'five'); await until(writing('g')); unplug(); await until(s => s.hold?.message); await post('cancelChanges', {});
     s = await until(s => !s.hold); assert(idle(s)); plug();
 });
+
+test('GUI server: a disc without room for names refuses files at once, without pausing', { timeout: 30000 }, async t => {
+    const { dir, until, idle, post, upload } = await gui(t), toc = path.join(dir, 'toc.json');
+    await until(s => s.list); await upload('a', 'one'); await until(s => idle(s) && s.list.files.length === 1);
+    const d = JSON.parse(fs.readFileSync(toc)); d.tracks = Array.from({ length: 21 }, (_, i) => ({ ...d.tracks[0], title: 'n'.repeat(76) + i + '*3' })); fs.writeFileSync(toc, JSON.stringify(d));
+    await post('refresh', {}); const s0 = await until(s => idle(s) && s.list.files.length === 21); assert(s0.list.names < 0.05);
+    await upload('x'.repeat(40), 'two'); const s = await until(s => s.jobs.some(j => j.state === 'failed'));
+    assert.match(s.jobs.find(j => j.state === 'failed').message, /no room for more file names/); assert.equal(s.hold, null); assert.equal(JSON.parse(fs.readFileSync(toc)).tracks.length, 21);
+});
