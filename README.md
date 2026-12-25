@@ -4,8 +4,15 @@ Stores ordinary files on a MiniDisc using a Sony NetMD recorder. Use it from the
 in your web browser, or by mounting the disc as a folder. Files carry checksums and error correction, so damaged
 sectors can often be repaired.
 
-Tested only on Linux with a Sony MZ-N510 (firmware S1.600). Reading files back needs a player supported by
-[netmd-exploits](https://www.npmjs.com/package/netmd-exploits).
+Tested only on Linux, with these players:
+
+| Player | Firmware | Notes |
+|---|---|---|
+| Sony MZ-N510 | S1.600 | Used for most of the testing |
+| Sony MZ-N505 | R1.300 | Works, but slow: writing and checking a 4.2 MB file took about 7 minutes |
+
+Reading files back needs a player supported by [netmd-exploits](https://www.npmjs.com/package/netmd-exploits). Players whose
+firmware version starts with R, like the MZ-N505, have to use a slower way of reading.
 
 > **Warnings**
 > - **Do not play data tracks.** They are noise.
